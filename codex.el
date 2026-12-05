@@ -1,10 +1,33 @@
 ;;; codex.el --- Emacs integration for OpenAI Codex CLI -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026  Pablo Stafforini
+
 ;; Author: Pablo Stafforini
 ;; Version: 0.4.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.9.3") (inheritenv "0.2") (eat "0.9.4"))
 ;; Keywords: tools, ai
 ;; URL: https://github.com/benthamite/codex
+
+;; This file is NOT part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;; Portions of this file are derived from claude-code.el
+;; <https://github.com/stevemolitor/claude-code.el> by Stephen Molitor
+;; and contributors, which is licensed under the Apache License,
+;; Version 2.0.  A copy of that license is in the file LICENSE-Apache-2.0.
+;; The derived code has been modified.
 
 ;;; Commentary:
 ;; An Emacs interface to the OpenAI Codex CLI.  This package provides

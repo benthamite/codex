@@ -75,3 +75,9 @@ compatibility with the Codex CLI TUI. Set `codex-terminal-backend` to
 ## Documentation
 
 For a comprehensive description of all user options, commands, and functions, see the [manual](https://stafforini.com/notes/codex/).
+
+## License
+
+`codex` is licensed under the GPL-3.0-or-later. See [LICENSE](LICENSE) for details.
+
+Portions are derived from [claude-code.el](https://github.com/stevemolitor/claude-code.el) by Stephen Molitor and contributors, which is licensed under the Apache License, Version 2.0. See [LICENSE-Apache-2.0](LICENSE-Apache-2.0).

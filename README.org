@@ -641,6 +641,15 @@ exit clears transient working state, reasoning controls follow each model's
 advertised levels, protocol notification fields and added-file diffs follow the
 current schema, and skill/plugin changes refresh mention completion.
 
+* License
+:PROPERTIES:
+:CUSTOM_ID: h:license
+:END:
+
+GPL-3.0-or-later.  See the file =LICENSE=.
+
+Portions of =codex.el=, =codex-eat.el=, and =codex-vterm.el= are derived from [[https://github.com/stevemolitor/claude-code.el][claude-code.el]] by Stephen Molitor and contributors, which is licensed under the Apache License, Version 2.0.  A copy of that license is in the file =LICENSE-Apache-2.0=.
+
 * Indices
 :PROPERTIES:
 :CUSTOM_ID: h:indices

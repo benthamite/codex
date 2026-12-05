@@ -40,6 +40,7 @@ implementation lives in @samp{codex-app-server.el}@comma{} @samp{codex-eat.el}@c
 * Minor mode::
 * Hooks system::
 * Release history::
+* License::
 * Indices::
 
 @detailmenu
@@ -736,6 +737,13 @@ submissions keep their attachments through queues and failed requests@comma{} pr
 exit clears transient working state@comma{} reasoning controls follow each model's
 advertised levels@comma{} protocol notification fields and added-file diffs follow the
 current schema@comma{} and skill/plugin changes refresh mention completion.
+
+@node License
+@chapter License
+
+GPL-3.0-or-later.  See the file @samp{LICENSE}.
+
+Portions of @samp{codex.el}@comma{} @samp{codex-eat.el}@comma{} and @samp{codex-vterm.el} are derived from @uref{https://github.com/stevemolitor/claude-code.el, claude-code.el} by Stephen Molitor and contributors@comma{} which is licensed under the Apache License@comma{} Version 2.0.  A copy of that license is in the file @samp{LICENSE-Apache-2.0}.
 
 @node Indices
 @chapter Indices
