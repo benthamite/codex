@@ -157,13 +157,10 @@ because per-tool hooks can be frequent."
   "Hidden buffer receiving app-server standard error output.")
 
 (defvar-local codex--app-server-pending-output nil
-  "Reverse-order chunks of incomplete newline-delimited app-server JSON.")
+  "Reverse-order chunks of the incomplete trailing app-server JSON line.")
 
-(defvar-local codex--app-server-output-ready-p nil
-  "Non-nil when queued output includes a complete JSON line.")
-
-(defvar-local codex--app-server-output-draining-p nil
-  "Non-nil while dispatching complete lines; defer recursive filters.")
+(defvar-local codex--app-server-pending-lines nil
+  "Complete app-server JSON lines not yet dispatched, oldest first.")
 
 (defvar-local codex--app-server-next-request-id 0
   "Next JSON-RPC request id for the current app-server buffer.")
@@ -519,8 +516,7 @@ arguments."
       (let ((inhibit-read-only t))
         (erase-buffer))
       (setq-local codex--app-server-pending-output nil
-                  codex--app-server-output-ready-p nil
-                  codex--app-server-output-draining-p nil)
+                  codex--app-server-pending-lines nil)
       (setq-local codex--app-server-stderr-buffer stderr-buffer)
       (setq-local codex--app-server-output-marker nil)
       (setq-local codex--app-server-input-marker nil)
@@ -689,39 +685,49 @@ server answers, and an empty buffer would look like a hang."
 
 (defun codex--app-server-process-filter (process output)
   "Handle newline-delimited app-server OUTPUT from PROCESS.
-Keep incomplete frames as chunks, scanning only newly received text."
+Keep an incomplete frame as chunks, scanning only newly received text."
   (save-match-data
     (when-let* ((buffer (process-buffer process)))
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
-          (when (and (eq process codex--app-server-process)
-                     (not (string-empty-p output)))
-            (push output codex--app-server-pending-output)
-            (when (string-search "\n" output)
-              (setq codex--app-server-output-ready-p t))
-            (unless codex--app-server-output-draining-p
-              (let ((codex--app-server-output-draining-p t))
-                (while codex--app-server-output-ready-p
-                  (codex--app-server-drain-lines))))))))))
+          (when (eq process codex--app-server-process)
+            (codex--app-server-queue-output output)
+            (codex--app-server-drain-lines)))))))
+
+(defun codex--app-server-queue-output (output)
+  "Queue the complete JSON lines that OUTPUT finishes in the current buffer.
+Text after the last newline in OUTPUT stays pending as an unassembled chunk."
+  (let ((start 0)
+        end lines)
+    (while (setq end (string-search "\n" output start))
+      (let ((line (apply #'concat
+                         (nreverse (cons (substring output start end)
+                                         codex--app-server-pending-output)))))
+        (setq codex--app-server-pending-output nil)
+        (unless (string-empty-p line)
+          (push line lines)))
+      (setq start (1+ end)))
+    (when (< start (length output))
+      (push (if (zerop start) output (substring output start))
+            codex--app-server-pending-output))
+    (setq codex--app-server-pending-lines
+          (nconc codex--app-server-pending-lines (nreverse lines)))))
 
 (defun codex--app-server-drain-lines ()
-  "Assemble queued chunks once and dispatch their complete JSON lines."
-  (let ((output (apply #'concat
-                       (nreverse codex--app-server-pending-output)))
-        (start 0)
-        end lines)
-    (setq codex--app-server-pending-output nil
-          codex--app-server-output-ready-p nil)
-    (while (setq end (string-search "\n" output start))
-      (unless (= start end)
-        (push (substring output start end) lines))
-      (setq start (1+ end)))
-    ;; Save the unfinished tail before callbacks can reenter this filter.
-    (when (< start (length output))
-      (setq codex--app-server-pending-output
-            (list (substring output start))))
-    (dolist (line (nreverse lines))
-      (codex--app-server-handle-line line))))
+  "Dispatch the queued app-server JSON lines of the current buffer in order.
+Each line leaves the queue before its handler runs, so a handler that exits
+non-locally loses no later line, and a filter call made while a handler waits
+continues with the next line.  Stop when a handler kills the buffer or
+replaces its app-server process."
+  (let ((buffer (current-buffer))
+        (process codex--app-server-process))
+    (while (and (buffer-live-p buffer)
+                (eq process
+                    (buffer-local-value 'codex--app-server-process buffer))
+                (buffer-local-value 'codex--app-server-pending-lines buffer))
+      (with-current-buffer buffer
+        (codex--app-server-handle-line
+         (pop codex--app-server-pending-lines))))))
 
 (defun codex--app-server-handle-line (line)
   "Parse and handle one app-server JSON LINE.

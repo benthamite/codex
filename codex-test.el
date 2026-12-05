@@ -9284,19 +9284,17 @@ the menu, exactly as `@' opens the file equivalent."
 (ert-deftest codex-test-app-server-chunked-output-large-partial-frame-is-not-reassembled ()
   "No growing-frame assembly before its newline arrives."
   (codex-test-app-server-chunked-output--session
-    (let ((chunk (make-string 65536 ?あ))
-          (drains 0)
-          (original (symbol-function 'codex--app-server-drain-lines)))
-      (cl-letf (((symbol-function 'codex--app-server-drain-lines)
-                 (lambda () (cl-incf drains) (funcall original))))
-        (dotimes (_ 320)
-          (codex--app-server-process-filter 'source chunk))
-        (should (= drains 0))
-        (should-not received)
-        (codex--app-server-process-filter 'source "\n")
-        (should (= drains 1))
-        (should (= (length (car received)) (* 320 65536)))
-        (should (= (aref (car received) (1- (* 320 65536))) ?あ))))))
+    (let ((chunk (make-string 65536 ?あ)))
+      (dotimes (_ 320)
+        (codex--app-server-process-filter 'source chunk))
+      (should (= (length codex--app-server-pending-output) 320))
+      (should (eq (car codex--app-server-pending-output) chunk))
+      (should-not received)
+      (codex--app-server-process-filter 'source "\n")
+      (should (= (length received) 1))
+      (should (= (length (car received)) (* 320 65536)))
+      (should (= (aref (car received) (1- (* 320 65536))) ?あ))
+      (should-not codex--app-server-pending-output))))
 
 (ert-deftest codex-test-app-server-chunked-output-reentrant-filter-preserves-order ()
   (codex-test-app-server-chunked-output--session
@@ -9324,3 +9322,78 @@ the menu, exactly as `@' opens the file equivalent."
     (codex--app-server-process-filter 'old "obsolete\n")
     (should-not received)
     (should-not codex--app-server-pending-output)))
+
+(ert-deftest codex-test-app-server-chunked-output-one-character-chunks ()
+  "A frame split into one chunk per character still arrives whole."
+  (codex-test-app-server-chunked-output--session
+    (dolist (char (string-to-list "{\"a\":\"日本語\"}\n\n{\"b\":2}\n"))
+      (codex--app-server-process-filter 'source (string char)))
+    (should (equal (nreverse received) '("{\"a\":\"日本語\"}" "{\"b\":2}")))
+    (should-not codex--app-server-pending-output)))
+
+(ert-deftest codex-test-app-server-chunked-output-crlf-line-decodes ()
+  "A carriage return before the newline stays in the line and decodes."
+  (codex-test-app-server-chunked-output--session
+    (codex--app-server-process-filter 'source "{\"id\":1}\r\n")
+    (should (equal received '("{\"id\":1}\r")))
+    (should (equal (codex--app-server-decode-line (car received)) '((id . 1))))))
+
+(ert-deftest codex-test-app-server-chunked-output-nested-filter-runs-while-handler-waits ()
+  "Output arriving while a handler waits is handled before that handler returns."
+  (codex-test-app-server-chunked-output--session
+    (cl-letf (((symbol-function 'codex--app-server-handle-line)
+               (lambda (line)
+                 (push line received)
+                 (when (equal line "first")
+                   (codex--app-server-process-filter 'source "third\n")
+                   (push "first returned" received)))))
+      (codex--app-server-process-filter 'source "first\nsecond\n"))
+    (should (equal (nreverse received)
+                   '("first" "second" "third" "first returned")))))
+
+(ert-deftest codex-test-app-server-chunked-output-quit-keeps-later-lines ()
+  "A handler that exits non-locally loses none of the lines queued after it."
+  (codex-test-app-server-chunked-output--session
+    (cl-letf (((symbol-function 'codex--app-server-handle-line)
+               (lambda (line)
+                 (push line received)
+                 (when (equal line "first")
+                   (signal 'quit nil)))))
+      (should (eq (condition-case nil
+                      (codex--app-server-process-filter
+                       'source "first\nsecond\nthi")
+                    (quit 'quit))
+                  'quit))
+      (codex--app-server-process-filter 'source "rd\n"))
+    (should (equal (nreverse received) '("first" "second" "third")))))
+
+(ert-deftest codex-test-app-server-chunked-output-stops-when-handler-kills-buffer ()
+  "Lines queued behind a handler that kills the buffer are not dispatched."
+  (let ((buffer (generate-new-buffer " *codex-test-chunked*"))
+        received)
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-buffer) (lambda (_p) buffer))
+                  ((symbol-function 'codex--app-server-handle-line)
+                   (lambda (line)
+                     (push line received)
+                     (kill-buffer buffer))))
+          (with-current-buffer buffer
+            (setq-local codex--app-server-process 'source))
+          (codex--app-server-process-filter 'source "first\nsecond\n")
+          (should (equal received '("first"))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest codex-test-app-server-chunked-output-stops-when-handler-replaces-process ()
+  "Lines queued behind a handler that restarts the server are not dispatched."
+  (codex-test-app-server-chunked-output--session
+    (cl-letf (((symbol-function 'codex--app-server-handle-line)
+               (lambda (line)
+                 (push line received)
+                 (when (equal line "first")
+                   (setq codex--app-server-process 'replacement
+                         codex--app-server-pending-output nil
+                         codex--app-server-pending-lines nil)))))
+      (codex--app-server-process-filter 'source "first\nsecond\npart")
+      (codex--app-server-process-filter 'replacement "new\n"))
+    (should (equal (nreverse received) '("first" "new")))))
