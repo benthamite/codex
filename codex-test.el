@@ -759,11 +759,14 @@
            (params (list (cons 'threadId "mode-thread")
                          (cons 'plan (vector (list (cons 'step "Read the code")
                                                    (cons 'status "inProgress")))))))
-      (codex--app-server-handle-notification
-       (list (cons 'method "turn/plan/updated") (cons 'params params)))
-      (codex--app-server-handle-notification
-       (list (cons 'method "turn/plan/updated")
-             (cons 'params (list (cons 'threadId "foreign")))))
+      ;; Before Emacs 30 ERT runs tests with `debug-on-error' set and its own
+      ;; debugger, which `with-demoted-errors' deliberately lets see the error.
+      (let ((debug-on-error nil))
+        (codex--app-server-handle-notification
+         (list (cons 'method "turn/plan/updated") (cons 'params params)))
+        (codex--app-server-handle-notification
+         (list (cons 'method "turn/plan/updated")
+               (cons 'params (list (cons 'threadId "foreign"))))))
       (should (equal seen (list (cons "turn/plan/updated" params)))))))
 
 (ert-deftest codex-test-app-server-mode-model-changes-preserve-plan-effort ()
