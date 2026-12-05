@@ -434,7 +434,7 @@
       "status": "handled"
     },
     "plugin/installed": {
-      "note": "Used with skills/list to prepare installed-and-enabled plugin mentions at startup. It has the same marketplaces->plugins shape as plugin/list but omits the uninstalled catalog. /plugins and /apps still use plugin/list for explicit browsing. A live 0.163.0 capture returned 10 installed plugins in 20 KB versus 12,910 catalog entries in 34.8 MB for plugin/list.",
+      "note": "Used with skills/list to prepare installed-and-enabled plugin mentions at startup. It has the same marketplaces->plugins shape as plugin/list but omits the uninstalled catalog. /plugins still uses plugin/list for explicit browsing. A live 0.163.0 capture returned 10 installed plugins in 20 KB versus 12,910 catalog entries in 34.8 MB for plugin/list.",
       "status": "handled"
     },
     "plugin/list": {
