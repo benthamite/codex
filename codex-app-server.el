@@ -5491,14 +5491,17 @@ The original conversation and its draft remain untouched.  No prompt is sent."
             (or id "?"))))
 
 (defun codex--app-server-send-resume (method thread)
-  "Resume or fork THREAD via METHOD and render its history."
+  "Resume or fork THREAD via METHOD and render its history.
+The request carries the buffer's current settings, as `thread/start'
+does, so the resumed or forked thread does not fall back to the stored
+or default sandbox and approval policy."
   (setq codex--app-server-history-loading-p t)
   (codex--app-server-send-request
    method
    `((path . ,(alist-get 'path thread))
      (threadId . ,(alist-get 'id thread))
-     (cwd . ,codex--buffer-directory)
-     (excludeTurns . t))
+     (excludeTurns . t)
+     ,@(codex--app-server-thread-settings-params))
    (lambda (result error)
      (if error
          (progn
@@ -5559,15 +5562,19 @@ SESSION-ID into a new thread instead of continuing it."
   "Send the app-server thread/start request."
   (codex--app-server-send-request
    "thread/start"
-   (codex--app-server-thread-start-params)
+   (codex--app-server-thread-settings-params)
    (lambda (result error)
      (if error
          (codex--app-server-insert-status
           (format "Codex thread startup failed: %S" error))
        (codex--app-server-thread-started result)))))
 
-(defun codex--app-server-thread-start-params ()
-  "Return thread/start params for the current Codex buffer."
+(defun codex--app-server-thread-settings-params ()
+  "Return the current buffer's settings as thread request params.
+They are the fields `thread/start', `thread/resume' and `thread/fork'
+share.  A nil value is sent as JSON null, which leaves that setting to
+the server: its configured default for a new thread, the stored value
+for a resumed or forked one."
   `((cwd . ,codex--buffer-directory)
     (model . ,codex-model)
     (approvalPolicy . ,(codex--app-server-approval-policy))

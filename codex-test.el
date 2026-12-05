@@ -4088,6 +4088,64 @@ the same request with {}."
           (should (string-match-p "FIRST_PAGE\\(.\\|\n\\)*LAST_PAGE"
                                   (buffer-string))))))))
 
+(defun codex-test--resume-request (operation)
+  "Return the request `codex--app-server-send-resume' sends for OPERATION.
+The value is a cons of the method and its params."
+  (with-temp-buffer
+    (setq-local codex--buffer-directory "/tmp/project/")
+    (let (request)
+      (cl-letf (((symbol-function 'codex--app-server-send-request)
+                 (lambda (method params _callback)
+                   (setq request (cons method params)))))
+        (codex--app-server-send-resume
+         operation '((id . "thread-id") (path . "/tmp/rollout.jsonl"))))
+      request)))
+
+(ert-deftest codex-test-app-server-resume-and-fork-send-current-settings ()
+  "Resume and fork carry the same settings overrides as thread/start."
+  (dolist (operation '("thread/resume" "thread/fork"))
+    (let* ((codex-full-auto nil)
+           (codex-model "gpt-test")
+           (codex-sandbox-mode 'workspace-write)
+           (codex-approval-policy 'on-request)
+           (codex-reasoning-effort "high")
+           (request (codex-test--resume-request operation))
+           (params (cdr request)))
+      (should (equal (car request) operation))
+      (should (equal (alist-get 'threadId params) "thread-id"))
+      (should (equal (alist-get 'path params) "/tmp/rollout.jsonl"))
+      (should (eq (alist-get 'excludeTurns params) t))
+      (should (equal (alist-get 'cwd params) "/tmp/project/"))
+      (should (equal (alist-get 'model params) "gpt-test"))
+      (should (equal (alist-get 'sandbox params) "workspace-write"))
+      (should (equal (alist-get 'approvalPolicy params) "on-request"))
+      (should (equal (alist-get 'config params)
+                     '((model_reasoning_effort . "high")))))))
+
+(ert-deftest codex-test-app-server-resume-and-fork-send-full-auto ()
+  "Full-auto mode lifts the sandbox and approvals on resume and fork."
+  (dolist (operation '("thread/resume" "thread/fork"))
+    (let* ((codex-full-auto t)
+           (codex-sandbox-mode 'read-only)
+           (codex-approval-policy 'untrusted)
+           (params (cdr (codex-test--resume-request operation))))
+      (should (equal (alist-get 'sandbox params) "danger-full-access"))
+      (should (equal (alist-get 'approvalPolicy params) "never")))))
+
+(ert-deftest codex-test-app-server-resume-and-fork-leave-unset-settings ()
+  "Unset settings are sent as null, leaving the thread's stored values."
+  (dolist (operation '("thread/resume" "thread/fork"))
+    (let* ((codex-full-auto nil)
+           (codex-model nil)
+           (codex-sandbox-mode nil)
+           (codex-approval-policy nil)
+           (codex-reasoning-effort nil)
+           (params (cdr (codex-test--resume-request operation))))
+      (dolist (key '(model sandbox approvalPolicy config))
+        (should (assq key params))
+        (should-not (alist-get key params)))
+      (should (string-match-p "\"sandbox\":null" (json-encode params))))))
+
 (ert-deftest codex-test-app-server-history-rejects-external-input ()
   "External input cannot create live output between historical pages."
   (with-temp-buffer

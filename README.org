@@ -160,6 +160,8 @@ The user option ~codex-approval-policy~ sets the approval policy for tool use.  
 
 The user option ~codex-full-auto~ enables fully autonomous mode by passing ~--dangerously-bypass-approvals-and-sandbox~ to Codex.  The default is ~nil~.  When non-nil, this overrides both ~codex-sandbox-mode~ and ~codex-approval-policy~.  Use with caution.
 
+On the =app-server= backend, these three options, together with ~codex-model~ and ~codex-reasoning-effort~, are sent with every request that opens a thread: starting a new one, resuming one, or forking one.  A resumed or forked thread therefore runs under the current settings rather than the ones it was created with.  An option left at ~nil~ is not overridden: a new thread gets the Codex default, and a resumed or forked thread keeps its stored value.  Branches opened with ~/edit~ are the exception, since they preserve the source conversation's permissions.
+
 ** Model and profile
 :PROPERTIES:
 :CUSTOM_ID: h:model-and-profile
