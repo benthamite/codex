@@ -1,5 +1,9 @@
 EMACS ?= emacs
-DEPS_DIR ?= $(dir $(CURDIR))
+# Dependencies sit beside the main checkout.  A linked worktree lives
+# elsewhere, so find the main checkout through Git rather than from here.
+GIT_COMMON_DIR := $(shell git rev-parse --git-common-dir 2>/dev/null)
+MAIN_CHECKOUT := $(if $(GIT_COMMON_DIR),$(patsubst %/,%,$(dir $(abspath $(GIT_COMMON_DIR)))),$(CURDIR))
+DEPS_DIR ?= $(dir $(MAIN_CHECKOUT))
 LOAD_PATH_EXTRA ?=
 LOAD_PATH := -L "$(CURDIR)" \
              -L "$(DEPS_DIR)compat" \
@@ -7,6 +11,7 @@ LOAD_PATH := -L "$(CURDIR)" \
              -L "$(DEPS_DIR)inheritenv" \
              -L "$(DEPS_DIR)transient/lisp" \
              -L "$(DEPS_DIR)cond-let" \
+             -L "$(DEPS_DIR)llama" \
              -L "$(DEPS_DIR)markdown-mode" \
              $(LOAD_PATH_EXTRA)
 
