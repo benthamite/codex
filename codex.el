@@ -698,7 +698,7 @@ SWITCHES is an optional list of command-line arguments."
 
 (defmacro codex--with-buffer (&rest body)
   "Execute BODY in the selected Codex buffer and display that buffer."
-  `(if-let ((codex-buffer (codex--get-or-prompt-for-buffer)))
+  `(if-let* ((codex-buffer (codex--get-or-prompt-for-buffer)))
        (with-current-buffer codex-buffer
          ,@body
          (display-buffer codex-buffer))
@@ -822,7 +822,7 @@ If not in a project and no buffer file, return `default-directory'."
   (let ((target-dir (file-truename (abbreviate-file-name directory))))
     (cl-remove-if-not
      (lambda (buf)
-       (when-let ((buf-dir (codex--buffer-directory-for buf)))
+       (when-let* ((buf-dir (codex--buffer-directory-for buf)))
          (string= target-dir
                   (file-truename (abbreviate-file-name buf-dir)))))
      (codex--find-all-codex-buffers))))
@@ -1023,7 +1023,7 @@ LINE-END is the ending line number for a range."
 (defun codex--do-send-command (cmd)
   "Send command CMD to Codex if a Codex buffer exists.
 After sending the command, move point to the end of the buffer."
-  (if-let ((codex-buffer (codex--get-or-prompt-for-buffer)))
+  (if-let* ((codex-buffer (codex--get-or-prompt-for-buffer)))
       (codex--send-command-to-buffer cmd codex-buffer)
     (codex--show-not-running-message)
     nil))
@@ -1150,7 +1150,7 @@ If FORCE-SWITCH-TO-BUFFER is non-nil, always switch to the Codex buffer."
                   (read-directory-name "Project directory: ")
                 (codex--directory)))
          (switch-after (or (equal arg '(4)) force-switch-to-buffer)))
-    (if-let ((buffer (and (not force-prompt)
+    (if-let* ((buffer (and (not force-prompt)
                           (not extra-switches)
                           (codex--sole-existing-session-buffer dir))))
         (codex--display-existing-session-buffer buffer switch-after)
@@ -1547,7 +1547,7 @@ With double prefix ARG, prompt for the project directory."
 (defun codex-kill ()
   "Kill the Codex instance for current directory."
   (interactive)
-  (if-let ((codex-buffer (codex--get-or-prompt-for-buffer)))
+  (if-let* ((codex-buffer (codex--get-or-prompt-for-buffer)))
       (if codex-confirm-kill
           (when (yes-or-no-p "Kill Codex instance? ")
             (codex--kill-buffer codex-buffer)
@@ -1795,7 +1795,7 @@ failure by default because `codex-use-alt-screen' is nil."
   (interactive)
   (let ((codex-buffer (codex--get-or-prompt-for-buffer)))
     (if codex-buffer
-        (if-let ((window (get-buffer-window codex-buffer)))
+        (if-let* ((window (get-buffer-window codex-buffer)))
             (if (one-window-p t)
                 (with-selected-window window
                   (bury-buffer codex-buffer))
@@ -1814,7 +1814,7 @@ With prefix ARG, show all Codex instances across all directories."
   (interactive "P")
   (if arg
       (codex--switch-to-all-instances-helper)
-    (if-let ((codex-buffer (codex--get-or-prompt-for-buffer)))
+    (if-let* ((codex-buffer (codex--get-or-prompt-for-buffer)))
         (pop-to-buffer codex-buffer)
       (codex--show-not-running-message))))
 

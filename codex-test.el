@@ -1829,7 +1829,7 @@
           (should-not (gethash "/test/path/" codex--directory-buffer-map))
           (should (gethash "/other/path/" codex--directory-buffer-map)))
       (kill-buffer buf)
-      (when-let ((other (gethash "/other/path/" codex--directory-buffer-map)))
+      (when-let* ((other (gethash "/other/path/" codex--directory-buffer-map)))
         (kill-buffer other)))))
 
 (ert-deftest codex-test-managed-advice-refcounts ()

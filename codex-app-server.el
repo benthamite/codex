@@ -1108,7 +1108,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
   (when (and (fboundp 'completion-preview--show)
              (codex--app-server-input-active-p)
              (string-empty-p (codex--app-server-input-text)))
-    (when-let ((window (get-buffer-window (current-buffer) t)))
+    (when-let* ((window (get-buffer-window (current-buffer) t)))
       (with-selected-window window
         (completion-preview--show)))))
 
@@ -3171,7 +3171,7 @@ qualified name of a plugin-provided skill begins with its plugin, so
 
 (defun codex--app-server-slash-completion-bounds ()
   "Return bounds including a slash at the composer beginning, or nil."
-  (when-let ((bounds (codex--app-server-completion-bounds "/")))
+  (when-let* ((bounds (codex--app-server-completion-bounds "/")))
     (when (= (car bounds) (1+ codex--app-server-input-marker))
       (cons (1- (car bounds)) (cdr bounds)))))
 

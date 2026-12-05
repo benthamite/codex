@@ -105,7 +105,7 @@ window before the caller applies the normal Codex display policy."
         (let ((vterm-term-environment-variable codex-term-name))
           (vterm-mode))
       (vterm-mode))
-    (when-let ((window (get-buffer-window buffer)))
+    (when-let* ((window (get-buffer-window buffer)))
       (ignore-errors (delete-window window)))
     buffer))
 
@@ -137,7 +137,7 @@ _BACKEND is the terminal backend type (should be \\='vterm)."
 (cl-defmethod codex--term-kill-process ((_backend (eql vterm)) buffer)
   "Kill the vterm terminal process in BUFFER.
 _BACKEND is the terminal backend type (should be \\='vterm)."
-  (when-let ((process (get-buffer-process buffer)))
+  (when-let* ((process (get-buffer-process buffer)))
     (kill-process process))
   (when (buffer-live-p buffer)
     (kill-buffer buffer)))
@@ -171,7 +171,7 @@ _BACKEND is the terminal backend type (should be \\='vterm)."
   (setq-local cursor-in-non-selected-windows nil)
   (setq-local blink-cursor-mode nil)
   (setq-local cursor-type nil)
-  (when-let ((proc (get-buffer-process (current-buffer))))
+  (when-let* ((proc (get-buffer-process (current-buffer))))
     (set-process-query-on-exit-flag proc nil)
     (process-put proc 'read-output-max 4096))
   (codex--acquire-managed-advice 'vterm--filter :around #'codex--vterm-bell-detector)
