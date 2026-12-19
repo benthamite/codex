@@ -2064,16 +2064,8 @@ assertion in `eat--t-cur-left' on the following cursor move."
             (let ((text (buffer-substring-no-properties
                          (point-min) (point-max))))
               (should (string-prefix-p
-                       (concat
-                        "\n"
-                        "╭───────────────────────────────────────────────────╮\n"
-                        "│ >_ OpenAI Codex (v0.139.0)                        │\n"
-                        "│                                                   │\n"
-                        "│ model:     gpt-5.5 high   fast   /model to change │\n"
-                        "│ directory: /Users/me/My Drive/Epoch               │\n"
-                        "╰───────────────────────────────────────────────────╯\n"
-                        "\n"
-                        "  Tip: [tui.keymap] in ~/.codex/config.toml lets you rebind supported shortcuts.\n")
+                       (concat "\n  >_ OpenAI Codex (v0.139.0)\n"
+                               "     /Users/me/My Drive/Epoch\n\n")
                        text))
               (should-not (string-match-p "^Thread " text))
               (should-not (string-match-p "^Session " text)))))
@@ -2115,10 +2107,9 @@ assertion in `eat--t-cur-left' on the following cursor move."
             (setq-local codex--buffer-directory "/tmp")
             (codex--app-server-thread-started
              `((thread (id . "thread-1") (path . ,file))) t)
-            (let ((text
-                   (buffer-substring-no-properties (point-min) (point-max))))
-              (should (string-match-p
-                       "model:     resumed-model low" text))
+            (codex--app-server-setup-thread-input)
+            (let ((text (overlay-get codex--app-server-footer 'after-string)))
+              (should (string-match-p "resumed-model low" text))
               (should-not (string-match-p "configured-model" text)))
             (should (string-match-p
                      "^model resumed-model"
@@ -2238,8 +2229,9 @@ assertion in `eat--t-cur-left' on the following cursor move."
                    (and (equal key "service_tier") "fast"))))
         (codex--app-server-setup-input-region)))
     (should (equal (buffer-substring-no-properties (point-min) (point-max))
-                   (concat "                              \n"
-                           "› ")))
+                   (concat (codex--app-server-composer-rule) "\n› ")))
+    (should (string-match-p "gpt-5.5 xhigh fast · ~/My Drive/Epoch"
+                            (overlay-get codex--app-server-footer 'after-string)))
     (should (= (point-max) codex--app-server-input-marker))
     (should (equal (codex--app-server-input-text) ""))))
 
@@ -2584,8 +2576,31 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (should (string-match-p "• Ran git status --short" text))
       (should-not (string-match-p "Malformed app-server message" text)))))
 
+(ert-deftest codex-test-app-server-folds-wrapped-command-and-result ()
+  "Cap both previews even when neither contains a newline."
+  (with-temp-buffer
+    (let ((cmd (make-string 1000 ?x))
+          (out (make-string 1000 ?界)))
+      (codex--app-server-render-ran-command
+       `((id . "long") (command . ,cmd) (aggregatedOutput . ,out) (exitCode . 1)))
+      (should (= 8 (count-lines (point-min) (point-max))))
+      (should (string-match-p "(exit 1)" (buffer-string)))
+      (should (equal cmd (gethash '(command . "long") codex--app-server-full-outputs)))
+      (should (equal out (gethash "long" codex--app-server-full-outputs)))
+      (should (= 2 (how-many "C-c C-o to expand" (point-min) (point-max))))
+      (dolist (line (split-string (buffer-string) "\n"))
+        (should (<= (string-width line) (window-body-width)))))))
+
+(ert-deftest codex-test-app-server-early-input-after-header ()
+  "An initial submission stays below the banner even before startup."
+  (with-temp-buffer
+    (codex--app-server-submit-command "early prompt")
+    (codex--app-server-render-header '((cwd . "/tmp")))
+    (should (string-prefix-p "\n  >_ OpenAI Codex\n     /tmp\n\n› early prompt"
+                             (buffer-string)))))
+
 (ert-deftest codex-test-app-server-folds-long-command-output ()
-  "Long command output collapses to head + marker + last line, like the CLI."
+  "Long command output collapses to head + marker, like the CLI."
   (with-temp-buffer
     (rename-buffer "*codex:/tmp/app-server-cmd/*" t)
     (setq-local codex--app-server-agent-items (make-hash-table :test 'equal))
@@ -2605,8 +2620,8 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (should (string-match-p "^  └ 1$" text))
       (should (string-match-p "^    5$" text))
       (should-not (string-match-p "^    50$" text))
-      (should (string-match-p "… \\+94 lines (C-c C-o to expand)" text))
-      (should (string-match-p "^    100$" text)))))
+      (should (string-match-p "… \\+95 lines (C-c C-o to expand)" text))
+      (should-not (string-match-p "^    100$" text)))))
 
 (ert-deftest codex-test-app-server-input-vector-includes-images ()
   "Pending images attach as localImage input items, then clear."

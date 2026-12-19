@@ -142,10 +142,8 @@ a lightweight built-in highlighter is used."
   :group 'codex-app-server)
 
 (defcustom codex-app-server-max-command-output-lines 3
-  "Number of leading command output lines shown in app-server buffers.
-Like the Codex CLI, long command output is collapsed to these head
-lines, a \"… +N lines\" marker, and the final line.  The default of 3
-matches the Codex CLI."
+  "Number of wrapped output rows shown before folding a command result.
+Use `codex-app-server-expand-output' to view the full result."
   :type 'integer
   :group 'codex-app-server)
 
@@ -217,6 +215,12 @@ because per-tool hooks can be frequent."
 
 (defvar-local codex--app-server-input-marker nil
   "Marker at the start of the editable app-server input region.")
+
+(defvar-local codex--app-server-header-metadata nil
+  "Transcript settings captured at thread startup.")
+
+(defvar-local codex--app-server-footer nil
+  "Overlay displaying composer status after the editable input.")
 
 (defvar-local codex--app-server-input-decoration-start nil
   "Marker at the start of app-server input composer decoration.")
@@ -872,7 +876,8 @@ can arrive before this buffer has learned its thread id; both belong here."
         ("model/rerouted"
          (let ((to (alist-get 'toModel params)))
            (when to
-             (setq codex--app-server-current-model-id to))
+             (setq codex--app-server-current-model-id to)
+             (codex--app-server-refresh-footer))
            (codex--app-server-insert-status
             (format "Model rerouted%s"
                     (if to (format " to %s" to) "")))))
@@ -981,6 +986,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
         (setq codex--app-server-question-canceled-turns nil))
       (setq codex--app-server-thread-id thread-id)
       (codex--record-session-metadata thread-id thread-path)
+      (setq codex--app-server-header-metadata metadata)
       (codex--app-server-render-header thread)
       (codex--app-server-request-account)
       (codex--app-server-refresh-model-cache)
@@ -1041,12 +1047,12 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
     (goto-char (point-max))
     (codex--app-server-ensure-input-block-break)
     (let* ((start (point))
-           (blank (make-string (codex--app-server-separator-width) ?\s))
+           (rule (codex--app-server-composer-rule))
            (prompt codex--app-server-user-prefix)
            (warning (codex--app-server-weekly-limit-warning)))
       (when warning
         (insert warning "\n\n"))
-      (insert (concat blank "\n"))
+      (insert rule "\n")
       (insert prompt)
       (add-text-properties start (point)
                            '(read-only t face codex-app-server-status-face))
@@ -1057,6 +1063,11 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
       (setq codex--app-server-output-marker (copy-marker start t))
       (setq codex--app-server-input-marker (copy-marker (point) nil))
       (codex--app-server-mark-input-end)
+      (when (overlayp codex--app-server-footer)
+        (delete-overlay codex--app-server-footer))
+      (setq codex--app-server-footer (make-overlay (- (point) 2) (point) nil t t))
+      (overlay-put codex--app-server-footer 'evaporate t)
+      (codex--app-server-refresh-footer)
       (goto-char codex--app-server-input-marker)
       (codex--app-server-enable-completion-preview)
       (codex--app-server-show-idle-completion-preview))))
@@ -1141,10 +1152,22 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
         (goto-char codex--app-server-input-marker))
       (codex--app-server-show-idle-completion-preview))))
 
+(defun codex--app-server-composer-rule ()
+  "Return a horizontal rule that fits the composer window."
+  (make-string (max 1 (1- (window-body-width (get-buffer-window nil t)))) ?─))
+
+(defun codex--app-server-refresh-footer ()
+  "Display session settings without adding text after the editable input."
+  (when (and (overlayp codex--app-server-footer)
+             (overlay-buffer codex--app-server-footer))
+    (overlay-put codex--app-server-footer 'after-string
+                 (propertize (concat "\n" (codex--app-server-composer-rule)
+                                     "\n" (codex--app-server-composer-status-line))
+                             'face 'codex-app-server-status-face))))
+
 (defun codex--app-server-composer-status-line ()
   "Return the CLI status line for the idle app-server composer."
-  (let* ((metadata (codex--app-server-transcript-header-metadata
-                    codex--session-transcript-file))
+  (let* ((metadata codex--app-server-header-metadata)
          (model (codex--app-server-header-model-label nil metadata))
          (effort (codex--app-server-header-effort metadata))
          (tier (codex--app-server-config-string "service_tier"))
@@ -1152,7 +1175,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
                      (codex--app-server-header-directory-label metadata))))
     (concat "  " model
             (if effort (concat " " effort) "")
-            (if tier (concat " " tier) "")
+            (unless (member tier '(nil "default")) (concat " " tier))
             (when codex--app-server-collaboration-mode
               (concat " · " (capitalize codex--app-server-collaboration-mode)))
             " · " directory)))
@@ -1318,6 +1341,7 @@ Restore SUBMISSION if the transport signals before accepting the request."
         codex--app-server-current-model-id model
         codex--app-server-current-reasoning-effort effort)
   (setq-local codex-reasoning-effort effort)
+  (codex--app-server-refresh-footer)
   (when (equal mode "default")
     (setq codex--app-server-default-effort effort)))
 
@@ -2604,6 +2628,7 @@ than appends."
          (when (or effort mode)
            (setq-local codex-reasoning-effort effective-effort)
            (setq codex--app-server-current-reasoning-effort effective-effort))
+         (codex--app-server-refresh-footer)
          (codex--app-server-insert-status
           (if effective-effort
               (format "Model set to %s (%s reasoning)" id effective-effort)
@@ -2688,72 +2713,26 @@ than appends."
 
 (defun codex--app-server-render-header (thread)
   "Render the app-server session header from THREAD metadata."
-  (codex--app-server-insert
-   (codex--app-server-header-text thread)
-   'codex-app-server-header-face))
-
-(defun codex--app-server-header-text (thread)
-  "Return the Codex TUI-style session header text from THREAD metadata."
-  (let* ((metadata (codex--app-server-transcript-header-metadata
-                    codex--session-transcript-file))
-         (version (or (alist-get 'cli_version metadata)
-                      (codex--app-server-codex-version
-                       codex--app-server-user-agent)))
-         (model (codex--app-server-header-model-label thread metadata))
-         (effort (codex--app-server-header-effort metadata))
-         (tier (codex--app-server-config-string "service_tier"))
-         (directory (codex--app-server-header-directory-label metadata)))
-    (concat "\n"
-            (codex--app-server-header-border ?╭ ?╮) "\n"
-            (codex--app-server-header-box-line
-             (format ">_ OpenAI Codex%s"
-                     (if version (format " (v%s)" version) "")))
-            (codex--app-server-header-box-line "")
-            (codex--app-server-header-box-line
-             (codex--app-server-header-model-line model effort tier))
-            (codex--app-server-header-box-line
-             (format "directory: %s" directory))
-            (codex--app-server-header-border ?╰ ?╯) "\n"
-            "\n"
-            "  Tip: [tui.keymap] in ~/.codex/config.toml lets you rebind supported shortcuts.\n")))
+  (let* ((version (or (alist-get 'cli_version codex--app-server-header-metadata)
+                      (codex--app-server-codex-version codex--app-server-user-agent)))
+         (directory (or (alist-get 'cwd thread)
+                        (codex--app-server-header-directory-label
+                         codex--app-server-header-metadata)))
+         (codex--app-server-output-marker
+          (if codex--app-server-startup-submissions
+              (copy-marker (point-min) t)
+            codex--app-server-output-marker)))
+    (codex--app-server-insert
+     (format "\n  >_ OpenAI Codex%s\n     %s\n\n"
+             (if version (format " (v%s)" version) "")
+             (abbreviate-file-name (directory-file-name directory)))
+     'codex-app-server-header-face)))
 
 (defun codex--app-server-codex-version (user-agent)
   "Return the Codex version parsed from USER-AGENT, or nil when absent."
   (when (and (stringp user-agent)
              (string-match "/\\([0-9]+\\.[0-9]+\\.[0-9]+\\)" user-agent))
     (match-string 1 user-agent)))
-
-(defconst codex--app-server-header-inner-width 51
-  "Interior width of the Codex TUI startup banner.")
-
-(defconst codex--app-server-header-text-width 49
-  "Text width inside a Codex TUI startup banner line.")
-
-(defun codex--app-server-header-border (left right)
-  "Return a Codex TUI banner border from LEFT to RIGHT."
-  (concat (string left)
-          (make-string codex--app-server-header-inner-width ?─)
-          (string right)))
-
-(defun codex--app-server-header-box-line (text)
-  "Return one Codex TUI banner line containing TEXT."
-  (concat "│ "
-          (codex--app-server-pad-to-width
-           text codex--app-server-header-text-width)
-          " │\n"))
-
-(defun codex--app-server-pad-to-width (text width)
-  "Return TEXT truncated or padded with spaces to display WIDTH."
-  (let* ((truncated (truncate-string-to-width (or text "") width))
-         (padding (- width (string-width truncated))))
-    (concat truncated (make-string (max 0 padding) ?\s))))
-
-(defun codex--app-server-header-model-line (model effort tier)
-  "Return the Codex TUI model status line for MODEL, EFFORT, and TIER."
-  (concat "model:     " (or model "default")
-          (if effort (concat " " effort) "")
-          (if tier (concat "   " tier) "")
-          "   /model to change"))
 
 (defun codex--app-server-header-model-label (_thread metadata)
   "Return the model label for the app-server header from METADATA."
@@ -3347,6 +3326,7 @@ With no active turn, send the input immediately like Return."
              (new (nth new-index levels)))
         (setq-local codex-reasoning-effort new)
         (setq codex--app-server-current-reasoning-effort new)
+        (codex--app-server-refresh-footer)
         (when (equal codex--app-server-collaboration-mode "default")
           (setq codex--app-server-default-effort new))
         (message "Reasoning effort: %s" new)))))
@@ -3720,22 +3700,73 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
 (defun codex--app-server-render-ran-command (item)
   "Render a non-read command ITEM as a `• Ran' block with folded output."
   (codex--app-server-ensure-section-break)
-  (codex--app-server-insert (concat (codex--app-server-command-header item) "\n")
-                            'codex-app-server-command-face)
   (let* ((id (alist-get 'id item))
+         (command (codex--app-server-command-display item))
+         (exit (alist-get 'exitCode item))
+         (failed (and exit (not (eq exit 0))))
          (output (string-trim-right
                   (codex--app-server-string-or-empty
-                   (alist-get 'aggregatedOutput item))))
-         (lines (codex--app-server-collapse-output output)))
-    (when lines
-      (let ((start (codex--app-server-output-point)))
-        (codex--app-server-insert (codex--app-server-indent-output lines))
-        (unless (equal lines (split-string output "\n"))
-          (puthash id output codex--app-server-full-outputs)
-          (let ((inhibit-read-only t))
-            (put-text-property start (codex--app-server-output-point)
-                               'codex-output-id id))))
-      (codex--app-server-ensure-trailing-newline))))
+                   (alist-get 'aggregatedOutput item)))))
+    (codex--app-server-insert-preview
+     (concat (if failed "✗ Ran " "• Ran ") command)
+     3 (cons 'command id) command 'codex-app-server-status-face
+     (when failed (format " (exit %s)" exit)))
+    (unless (string-empty-p output)
+      (codex--app-server-insert-preview
+       (concat "  └ " output) codex-app-server-max-command-output-lines
+       id output 'codex-app-server-status-face))))
+
+(defun codex--app-server-insert-preview (text limit id full face &optional suffix)
+  "Show TEXT in LIMIT rows with FACE and an optional visible SUFFIX.
+Keep FULL under ID for expansion when the preview is folded."
+  (let* ((start (codex--app-server-output-point))
+         (width (window-body-width (get-buffer-window (current-buffer) t)))
+         (command (eq (car-safe id) 'command))
+         (indent (if command "  │ " "    "))
+         (preview (codex--app-server-preview-rows text (max 1 limit) width command))
+         (rows (car preview))
+         (hidden (cdr preview)))
+    (codex--app-server-insert
+     (concat (string-join rows (concat "\n" indent))
+             (when (> hidden 0)
+               (format "\n%s… +%d lines (C-c C-o to expand)" indent hidden))
+             suffix "\n")
+     face)
+    (when (> hidden 0)
+      (unless codex--app-server-full-outputs
+        (setq codex--app-server-full-outputs (make-hash-table :test 'equal)))
+      (puthash id full codex--app-server-full-outputs)
+      (let ((inhibit-read-only t))
+        (put-text-property start (codex--app-server-output-point)
+                           'codex-output-id id)))))
+
+(defun codex--app-server-preview-rows (text limit width command)
+  "Return visible rows and the omitted line count for TEXT.
+Wrap at WIDTH, reserving four columns for continuations.  For a COMMAND
+count all wrapped rows.  For potentially large results stop at LIMIT
+and count remaining logical lines, including a partly shown one."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    (let ((count 0) rows)
+      (while (and (not (eobp)) (or command (< count limit)))
+        (let ((start (point))
+              (columns (max 8 (if (zerop count) width (- width 4)))))
+          (save-restriction
+            (narrow-to-region start (point-max))
+            (when (> (move-to-column columns) columns)
+              (backward-char)))
+          (when (and command (> (- (point) start) 4)
+                     (not (eolp)) (not (looking-at-p " ")))
+            (let ((break (save-excursion (search-backward " " (+ start 4) t))))
+              (when break (goto-char break))))
+          (when (< count limit)
+            (push (buffer-substring-no-properties start (point)) rows))
+          (cl-incf count)
+          (cond ((eolp) (unless (eobp) (forward-char)))
+                (command (skip-chars-forward " ")))))
+      (cons (nreverse rows)
+            (+ (max 0 (- count limit)) (count-lines (point) (point-max)))))))
 
 (defun codex--app-server-string-or-empty (value)
   "Return VALUE when it is a string, otherwise return the empty string.
@@ -3755,29 +3786,6 @@ without dumping the file contents."
       (mapcar (lambda (action)
                 (or (alist-get 'name action) (alist-get 'path action)))
               actions))))
-
-(defun codex--app-server-command-header (item)
-  "Return the `• Ran COMMAND' header line for command ITEM."
-  (let ((command (codex--app-server-command-display item))
-        (exit (alist-get 'exitCode item)))
-    (if (and exit (not (eq exit 0)))
-        (format "✗ Ran %s (exit %s)" command exit)
-      (format "• Ran %s" command))))
-
-(defun codex--app-server-collapse-output (output)
-  "Return display lines for command OUTPUT, collapsed like the CLI.
-Shows the first `codex-app-server-max-command-output-lines' lines, a
-\"… +N lines\" marker, and the final line when OUTPUT is long."
-  (unless (string-empty-p output)
-    (let* ((lines (split-string output "\n"))
-           (head codex-app-server-max-command-output-lines)
-           (total (length lines)))
-      (if (<= total (+ head 2))
-          lines
-        (append (seq-take lines head)
-                (list (format "… +%d lines (C-c C-o to expand)"
-                              (- total head 1)))
-                (last lines))))))
 
 (defun codex--app-server-indent-output (lines)
   "Indent LINES with the CLI tree connector on the first line."
@@ -3910,9 +3918,9 @@ Shows `• Called SERVER.TOOL(ARGS)' then the folded result under `└'."
    'codex-app-server-command-face)
   (let ((result (string-trim-right (codex--app-server-tool-result-text item))))
     (unless (string-empty-p result)
-      (codex--app-server-insert
-       (codex--app-server-indent-output
-        (codex--app-server-collapse-output result))))))
+      (codex--app-server-insert-preview
+       (concat "  └ " result) codex-app-server-max-command-output-lines
+       (alist-get 'id item) result 'codex-app-server-status-face))))
 
 (defun codex--app-server-tool-arguments (item)
   "Return the `(ARGS-JSON)' suffix for MCP tool-call ITEM, or an empty string."
@@ -6030,7 +6038,7 @@ whatever meaning it has outside the composer."
   "Return non-nil when moving up from point would leave the composer."
   (and (codex--app-server-point-in-composer-p)
        (save-excursion
-         (if line-move-visual (vertical-motion 0) (forward-line 0))
+         (if line-move-visual (codex--app-server-row-start) (forward-line 0))
          (<= (point) codex--app-server-input-marker))))
 
 (defun codex--app-server-on-last-composer-line-p ()
@@ -6038,9 +6046,22 @@ whatever meaning it has outside the composer."
   (and (codex--app-server-point-in-composer-p)
        (save-excursion
          (if line-move-visual
-             (zerop (vertical-motion 1))
+             (let ((pos (point)))
+               (goto-char (point-max))
+               (codex--app-server-row-start)
+               (>= pos (point)))
            (end-of-line)
            (eobp)))))
+
+(defun codex--app-server-row-start ()
+  "Move to the start of the visual row, excluding the footer at point."
+  (let* ((footer codex--app-server-footer)
+         (text (and (eobp) (overlayp footer) (overlay-get footer 'after-string))))
+    (unwind-protect
+        (progn
+          (when text (overlay-put footer 'after-string nil))
+          (vertical-motion 0))
+      (when text (overlay-put footer 'after-string text)))))
 
 (defun codex--app-server-point-in-composer-p ()
   "Return non-nil when point is in this buffer's editable input region."
