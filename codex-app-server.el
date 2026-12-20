@@ -1160,10 +1160,13 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
   "Display session settings without adding text after the editable input."
   (when (and (overlayp codex--app-server-footer)
              (overlay-buffer codex--app-server-footer))
+    ;; A newline cannot anchor the cursor.  Give it a glyph at input end.
     (overlay-put codex--app-server-footer 'after-string
-                 (propertize (concat "\n" (codex--app-server-composer-rule)
-                                     "\n" (codex--app-server-composer-status-line))
-                             'face 'codex-app-server-status-face))))
+                 (concat (propertize " " 'cursor 1)
+                         (propertize
+                          (concat "\n" (codex--app-server-composer-rule)
+                                  "\n" (codex--app-server-composer-status-line))
+                          'face 'codex-app-server-status-face)))))
 
 (defun codex--app-server-composer-status-line ()
   "Return the CLI status line for the idle app-server composer."

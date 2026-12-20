@@ -2235,6 +2235,19 @@ assertion in `eat--t-cur-left' on the following cursor move."
     (should (= (point-max) codex--app-server-input-marker))
     (should (equal (codex--app-server-input-text) ""))))
 
+(ert-deftest codex-test-app-server-footer-anchors-cursor-at-input ()
+  "The footer provides a cursor glyph after empty and edited prompts."
+  (with-temp-buffer
+    (codex--app-server-setup-input-region)
+    (dolist (draft '("" "draft" "\ncontinued"))
+      (insert draft)
+      (codex--app-server-refresh-footer)
+      (let ((footer (overlay-get codex--app-server-footer 'after-string)))
+        (should (= (overlay-end codex--app-server-footer) (point-max)))
+        (should (string-prefix-p " \n" footer))
+        (should (eq 1 (get-text-property 0 'cursor footer)))))
+    (should (equal "draft\ncontinued" (codex--app-server-input-text)))))
+
 (ert-deftest codex-test-app-server-composer-placeholder-sequence-matches-cli ()
   "Idle app-server placeholder suggestions use the observed CLI set."
   (should (equal codex--app-server-composer-placeholders
