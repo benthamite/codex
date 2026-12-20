@@ -1142,8 +1142,25 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
       (overlay-put codex--app-server-footer 'evaporate t)
       (codex--app-server-setup-footer)
       (goto-char codex--app-server-input-marker)
+      (codex--app-server-position-startup-windows)
       (codex--app-server-enable-completion-preview)
       (codex--app-server-show-idle-completion-preview))))
+
+(defun codex--app-server-position-startup-windows ()
+  "Move windows still at the startup position to the new composer.
+Windows switched away during startup remember their own point.  Update
+those markers once so they track subsequent output above the prompt."
+  (walk-windows
+   (lambda (window)
+     (if (eq (window-buffer window) (current-buffer))
+         (when (= (window-point window) (point-min))
+           (set-window-point window codex--app-server-input-marker))
+       (when-let* ((entry (assq (current-buffer) (window-prev-buffers window)))
+                   (pos (nth 2 entry))
+                   ((and (markerp pos) (eq (marker-buffer pos) (current-buffer))
+                         (= pos (point-min)))))
+         (set-marker pos codex--app-server-input-marker))))
+   'no-minibuffer t))
 
 (defun codex--app-server-ensure-input-block-break ()
   "Ensure a blank-line break before the input block."
@@ -1236,7 +1253,10 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
 
 (defun codex--app-server-display-width ()
   "Return the usable width after accounting for font and continuation glyphs."
-  (max 1 (window-max-chars-per-line (get-buffer-window (current-buffer) t))))
+  ;; Measuring a nonselected window temporarily selects it, restoring its
+  ;; window point even when the caller is in the middle of inserting text.
+  (save-excursion
+    (max 1 (window-max-chars-per-line (get-buffer-window (current-buffer) t)))))
 
 (defun codex--app-server-setup-footer ()
   "Keep the composer rules and hints synchronized with the input and window."
@@ -4719,9 +4739,10 @@ event."
 (defun codex--app-server-fontify-markdown (start end)
   "Render Markdown over the region between START and END.
 Uses `gfm-mode' when available, falling back to a built-in highlighter."
-  (if (and codex-app-server-render-markdown (codex--app-server-markdown-available-p))
-      (codex--app-server-render-markdown-region start end)
-    (codex--app-server-fontify-markdown-basic start end)))
+  (save-excursion
+    (if (and codex-app-server-render-markdown (codex--app-server-markdown-available-p))
+        (codex--app-server-render-markdown-region start end)
+      (codex--app-server-fontify-markdown-basic start end))))
 
 (defun codex--app-server-markdown-available-p ()
   "Return non-nil when `gfm-mode' can render Markdown."

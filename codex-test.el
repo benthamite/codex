@@ -2213,6 +2213,66 @@ assertion in `eat--t-cur-left' on the following cursor move."
                  (string-match "my draft" text))))
     (should (equal (codex--app-server-input-text) "my draft"))))
 
+(ert-deftest codex-test-app-server-follow-background-startup ()
+  "Starting in a nonselected window keeps the composer below the reply."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((window (split-window-below))
+            (origin (selected-window)))
+        (set-window-buffer window (current-buffer))
+        (codex--app-server-insert "Starting\n\n")
+        (codex--app-server-setup-input-region)
+        (codex--app-server-insert "Reply\n\n")
+        (should (eq (selected-window) origin))
+        (should (string-prefix-p "Starting\n\nReply\n\n" (buffer-string)))
+        (should (= (window-point window) codex--app-server-input-marker (point-max)))
+        (set-window-point window 3)
+        (codex--app-server-insert "More\n\n")
+        (should (= (window-point window) 3))))))
+
+(ert-deftest codex-test-app-server-follow-hidden-startup ()
+  "A window hidden during startup returns to input until the user moves."
+  (save-window-excursion
+    (with-temp-buffer
+      (rename-buffer "*codex:/tmp/hidden-startup/*" t)
+      (let ((session (current-buffer))
+            (other (window-buffer))
+            (switch-to-buffer-preserve-window-point t))
+        (switch-to-buffer session)
+        (switch-to-buffer other)
+        (with-current-buffer session
+          (codex--app-server-insert "Starting\n\n")
+          (codex--app-server-setup-input-region)
+          (codex--app-server-insert "Reply\n\n"))
+        (switch-to-buffer session)
+        (should (= (point) codex--app-server-input-marker (point-max)))
+        (goto-char 3)
+        (switch-to-buffer other)
+        (with-current-buffer session (codex--app-server-insert "More\n\n"))
+        (switch-to-buffer session)
+        (should (= (point) 3))))))
+
+(ert-deftest codex-test-app-server-follow-streaming-markdown ()
+  "Highlighting a growing message preserves point in drafts and history."
+  (with-temp-buffer
+    (setq-local codex--app-server-agent-items (make-hash-table :test 'equal))
+    (codex--app-server-insert "Previous turn\n\n")
+    (codex--app-server-setup-input-region)
+    (insert "a draft")
+    (backward-char 3)
+    (cl-letf (((symbol-function 'codex--app-server-markdown-available-p) #'ignore))
+      (unwind-protect
+          (progn
+            (codex--app-server-render-agent-delta '((itemId . "m") (delta . "# Heading")))
+            (codex--app-server-render-streaming-markdown "m")
+            (codex--app-server-render-agent-delta '((itemId . "m") (delta . "\nMore text")))
+            (should (= (point) (- (point-max) 3)))
+            (should (equal (codex--app-server-input-text) "a draft"))
+            (goto-char 3)
+            (codex--app-server-fontify-completed-message '((id . "m")))
+            (should (= (point) 3)))
+        (codex--app-server-cancel-markdown-render)))))
+
 (ert-deftest codex-test-app-server-setup-input-region-ends-at-composer ()
   "Idle app-server input leaves point-max at the editable composer."
   (with-temp-buffer
