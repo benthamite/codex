@@ -89,6 +89,13 @@ Emacs."
 (defvar codex--app-server-thread-id)
 (declare-function codex--app-server-conditional-binding "codex-app-server"
                   (command predicate))
+(declare-function codex--app-server-empty-composer-p "codex-app-server" ())
+(declare-function codex--app-server-on-first-composer-line-p "codex-app-server" ())
+(declare-function codex--app-server-on-last-composer-line-p "codex-app-server" ())
+(declare-function codex--app-server-point-in-composer-p "codex-app-server" ())
+(declare-function codex-app-server-kill-to-input-line-start "codex-app-server" ())
+(declare-function codex-app-server-toggle-shortcuts "codex-app-server" ())
+(declare-function codex-app-server-transcript "codex-app-server" ())
 (declare-function codex--app-server-ensure-direct-input "codex-app-server" ())
 (declare-function codex--app-server-input-active-p "codex-app-server" ())
 (declare-function codex--app-server-prompt-input "codex-app-server" ())
@@ -732,6 +739,13 @@ SWITCHES is an optional list of command-line arguments."
     (define-key map (kbd "TAB") #'codex--terminal-send-tab)
     (define-key map [tab] #'codex--terminal-send-tab)
     (when (eq backend 'app-server)
+      (define-key map (kbd "?")
+                  (codex--app-server-conditional-binding
+                   #'codex-app-server-toggle-shortcuts
+                   #'codex--app-server-empty-composer-p))
+      (define-key map (kbd "<left>")
+                  (codex--app-server-conditional-binding
+                   #'codex-select-buffer #'codex--app-server-empty-composer-p))
       (define-key map (kbd "C-t") #'codex-app-server-transcript)
       (define-key map (kbd "@") #'codex-app-server-insert-file-reference)
       (define-key map (kbd "$") #'codex-app-server-insert-mention)

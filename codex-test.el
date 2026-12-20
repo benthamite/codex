@@ -2235,6 +2235,41 @@ assertion in `eat--t-cur-left' on the following cursor move."
     (should (= (point-max) codex--app-server-input-marker))
     (should (equal (codex--app-server-input-text) ""))))
 
+(ert-deftest codex-test-app-server-status-uses-hint-row-for-drafts ()
+  "Truncate at idle and split at a directory boundary when typing."
+  (let ((label "  Model · /project/results") (codex--app-server-footer-empty t))
+    (should (equal (codex--app-server-fit-status label 21)
+                   "  Model · /project/r…"))
+    (setq codex--app-server-footer-empty nil)
+    (should (equal (codex--app-server-fit-status label 21)
+                   "  Model · /project/\n  results"))))
+
+(ert-deftest codex-test-app-server-native-shortcuts-and-title ()
+  "The title and hints track completed turns, the draft and shortcut state."
+  (with-temp-buffer
+    (codex-app-server-mode)
+    (codex--term-setup-keymap 'app-server)
+    (codex--app-server-record-input "Compare the output")
+    (codex--app-server-setup-input-region)
+    (codex--app-server-turn-completed
+     '((turn (status . "completed") (durationMs . 640) (completedAt . 123))))
+    (should (string-search "Worked for <1s • " (buffer-string)))
+    (should (eq (key-binding (kbd "?")) #'codex-app-server-toggle-shortcuts))
+    (should (eq (key-binding (kbd "<left>")) #'codex-select-buffer))
+    (should (eq (key-binding (kbd "C-t")) #'codex-app-server-transcript))
+    (codex-app-server-toggle-shortcuts)
+    (should (overlayp codex--app-server-shortcuts))
+    (codex--term-send-action 'app-server :escape)
+    (should-not codex--app-server-shortcuts)
+    (should (string-search "? for shortcuts" (overlay-get codex--app-server-footer 'after-string)))
+    (insert "draft")
+    (should-not (eq (key-binding (kbd "?")) #'codex-app-server-toggle-shortcuts))
+    (let ((footer (overlay-get codex--app-server-footer 'after-string)))
+      (should-not (string-search "? for shortcuts" footer))
+      (should (string-search "Compare the output" footer)))
+    (codex--app-server-clear-input)
+    (should (string-search "? for shortcuts" (overlay-get codex--app-server-footer 'after-string)))))
+
 (ert-deftest codex-test-app-server-footer-anchors-cursor-at-input ()
   "The footer provides a cursor glyph after empty and edited prompts."
   (with-temp-buffer
@@ -2249,19 +2284,9 @@ assertion in `eat--t-cur-left' on the following cursor move."
     (should (equal "draft\ncontinued" (codex--app-server-input-text)))))
 
 (ert-deftest codex-test-app-server-composer-placeholder-sequence-matches-cli ()
-  "Idle app-server placeholder suggestions use the observed CLI set."
-  (should (equal codex--app-server-composer-placeholders
-                 '("Explain this codebase"
-                   "Summarize recent commits"
-                   "Implement {feature}"
-                   "Find and fix a bug in @filename"
-                   "Write tests for @filename"
-                   "Improve documentation in @filename"
-                   "Run /review on my current changes"
-                   "Use /skills to list available skills"
-                   "Check recently modified functions for compatibility"
-                   "How many files have been modified?"
-                   "Will this algorithm scale well?"))))
+  "The composer uses the CLI's stable idle suggestion."
+  (should (equal (codex--app-server-composer-placeholder)
+                 "Ask Codex to do anything")))
 
 (ert-deftest codex-test-app-server-composer-placeholder-does-not-rotate ()
   "Idle app-server composer does not install a rotating suggestion timer."
@@ -2278,7 +2303,7 @@ assertion in `eat--t-cur-left' on the following cursor move."
           (should-not codex--app-server-composer-placeholder-timer)
           (let ((text (buffer-substring-no-properties (point-min) (point-max))))
             (should (string-match-p "^› $" text))
-            (should-not (string-match-p "Explain this codebase" text)))
+            (should-not (string-match-p "Ask Codex to do anything" text)))
           (should (equal (codex--app-server-input-text) "")))
       (when (process-live-p process)
         (delete-process process)))))
@@ -2300,12 +2325,12 @@ assertion in `eat--t-cur-left' on the following cursor move."
                      (codex--app-server-completion-at-point)))
           (should (= start (point)))
           (should (= end (point)))
-          (should (member "Explain this codebase"
+          (should (member "Ask Codex to do anything"
                           (all-completions "" collection))))
         (when (fboundp 'completion-preview-mode)
           (should completion-preview-active-mode))))
     (let ((text (buffer-substring-no-properties (point-min) (point-max))))
-      (should-not (string-match-p "Explain this codebase" text)))
+      (should-not (string-match-p "Ask Codex to do anything" text)))
     (should (equal (codex--app-server-input-text) ""))))
 
 (ert-deftest codex-test-app-server-idle-suggestion-uses-autosuggestion-face ()
@@ -2330,7 +2355,7 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (codex--app-server-setup-input-region)
       (codex--term-send-action 'app-server :tab))
     (should (equal (codex--app-server-input-text)
-                   "Explain this codebase"))))
+                   "Ask Codex to do anything"))))
 
 (ert-deftest codex-test-app-server-idle-suggestion-disappears-when-typing ()
   "Typing makes the idle completion inapplicable."
@@ -2346,7 +2371,7 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (insert "draft"))
     (let ((text (buffer-substring-no-properties (point-min) (point-max))))
       (should (string-match-p "^› draft$" text))
-      (should-not (string-match-p "Explain this codebase" text))
+      (should-not (string-match-p "Ask Codex to do anything" text))
       (should-not (codex--app-server-completion-at-point)))
     (should (equal (codex--app-server-input-text) "draft"))))
 
@@ -2656,7 +2681,7 @@ assertion in `eat--t-cur-left' on the following cursor move."
   (with-temp-buffer
     (codex--app-server-submit-command "early prompt")
     (codex--app-server-render-header '((cwd . "/tmp")))
-    (should (string-prefix-p "\n  >_ OpenAI Codex\n     /tmp\n\n› early prompt"
+    (should (string-prefix-p "\n  >_ OpenAI Codex\n     /tmp\n\n\n› early prompt"
                              (buffer-string)))))
 
 (ert-deftest codex-test-app-server-folds-long-command-output ()

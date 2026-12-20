@@ -65,6 +65,7 @@
 (declare-function completion-preview--show "completion-preview")
 (declare-function completion-preview-mode "completion-preview" (&optional arg))
 (defvar completion-preview-minimum-symbol-length)
+(defvar completion-preview-commands)
 
 ;;;; Customization
 (defgroup codex-app-server nil
@@ -218,6 +219,18 @@ because per-tool hooks can be frequent."
 
 (defvar-local codex--app-server-header-metadata nil
   "Transcript settings captured at thread startup.")
+
+(defvar-local codex--app-server-thread-title nil
+  "Display name or first prompt preview of this thread.")
+
+(defvar-local codex--app-server-footer-empty nil
+  "Whether the displayed footer was drawn for an empty composer.")
+
+(defvar-local codex--app-server-footer-width nil
+  "Usable width used for the most recent footer.")
+
+(defvar-local codex--app-server-shortcuts nil
+  "Overlay showing the shortcut legend above the composer.")
 
 (defvar-local codex--app-server-footer nil
   "Overlay displaying composer status after the editable input.")
@@ -500,18 +513,8 @@ the terminal backends.")
   "Prefix the Codex CLI shows before user messages.")
 
 (defconst codex--app-server-composer-placeholders
-  '("Explain this codebase"
-    "Summarize recent commits"
-    "Implement {feature}"
-    "Find and fix a bug in @filename"
-    "Write tests for @filename"
-    "Improve documentation in @filename"
-    "Run /review on my current changes"
-    "Use /skills to list available skills"
-    "Check recently modified functions for compatibility"
-    "How many files have been modified?"
-    "Will this algorithm scale well?")
-  "Idle composer placeholder suggestions observed in the Codex CLI.")
+  '("Ask Codex to do anything")
+  "Idle composer suggestion observed in the Codex CLI.")
 
 (cl-defmethod codex--term-make ((_backend (eql app-server)) buffer-name
                                 program &optional switches)
@@ -602,7 +605,9 @@ arguments."
     (:string (codex--app-server-submit-command payload))
     (:return (codex--app-server-send-input))
     (:tab (codex--app-server-complete-or-queue))
-    (:escape (codex--app-server-interrupt-turn))
+    (:escape (if codex--app-server-shortcuts
+                 (codex-app-server-toggle-shortcuts)
+               (codex--app-server-interrupt-turn)))
     (:newline (newline))
     (:redraw (recenter -1))
     (_ (message "Codex app-server backend does not use TUI action %S"
@@ -865,6 +870,8 @@ can arrive before this buffer has learned its thread id; both belong here."
          (codex--app-server-insert-status "Conversation compacted"))
         ("thread/name/updated"
          (when-let* ((name (alist-get 'threadName params)))
+           (setq codex--app-server-thread-title name)
+           (codex--app-server-refresh-footer)
            (codex--app-server-insert-status (format "Thread renamed: %s" name))))
         ("thread/goal/updated"
          (when-let* ((goal (alist-get 'goal params))
@@ -992,7 +999,9 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
         (setq codex--app-server-question-canceled-turns nil))
       (setq codex--app-server-thread-id thread-id)
       (codex--record-session-metadata thread-id thread-path)
-      (setq codex--app-server-header-metadata metadata)
+      (setq codex--app-server-header-metadata metadata
+            codex--app-server-thread-title
+            (or (alist-get 'name thread) (alist-get 'preview thread)))
       (codex--app-server-render-header thread)
       (codex--app-server-request-account)
       (codex--app-server-refresh-model-cache)
@@ -1073,7 +1082,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
         (delete-overlay codex--app-server-footer))
       (setq codex--app-server-footer (make-overlay (- (point) 2) (point) nil t t))
       (overlay-put codex--app-server-footer 'evaporate t)
-      (codex--app-server-refresh-footer)
+      (codex--app-server-setup-footer)
       (goto-char codex--app-server-input-marker)
       (codex--app-server-enable-completion-preview)
       (codex--app-server-show-idle-completion-preview))))
@@ -1106,6 +1115,11 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
   "Enable native inline completion preview for app-server buffers."
   (when (fboundp 'completion-preview-mode)
     (setq-local completion-preview-minimum-symbol-length nil)
+    (when (and (boundp 'completion-preview-commands)
+               (listp completion-preview-commands))
+      (setq-local completion-preview-commands
+                  (seq-union '(codex-app-server-toggle-shortcuts View-quit)
+                             completion-preview-commands)))
     (codex--app-server-remap-completion-preview-faces)
     (completion-preview-mode 1)))
 
@@ -1166,32 +1180,123 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
   "Return the usable width after accounting for font and continuation glyphs."
   (max 1 (window-max-chars-per-line (get-buffer-window (current-buffer) t))))
 
+(defun codex--app-server-setup-footer ()
+  "Keep the composer rules and hints synchronized with the input and window."
+  ;; The status overlay extends below point even at end of buffer.
+  (setq-local scroll-margin (max scroll-margin 3))
+  (setq-local scroll-conservatively 101)
+  (add-hook 'after-change-functions #'codex--app-server-update-hints nil t)
+  (add-hook 'window-size-change-functions #'codex--app-server-resize-footer nil t)
+  (codex--app-server-refresh-footer))
+
+(defun codex--app-server-empty-composer-p ()
+  "Return non-nil when point is in an empty composer."
+  (and (codex--app-server-point-in-composer-p)
+       (= codex--app-server-input-marker (point-max))))
+
+(defun codex--app-server-update-hints (start _end _old)
+  "Update the hint when the change at START empties or fills the composer."
+  (when (and (codex--app-server-input-active-p)
+             (>= start codex--app-server-input-marker)
+             (not (eq codex--app-server-footer-empty
+                      (= codex--app-server-input-marker (point-max)))))
+    (codex--app-server-hide-shortcuts)
+    (codex--app-server-refresh-footer)))
+
+(defun codex--app-server-resize-footer (window)
+  "Redraw both rules when WINDOW gains or loses text columns."
+  (with-current-buffer (window-buffer window)
+    (when (and (codex--app-server-input-active-p)
+               (not (equal codex--app-server-footer-width
+                           (codex--app-server-display-width))))
+      (let ((inhibit-read-only t))
+        (save-excursion
+          (goto-char codex--app-server-input-marker)
+          (forward-line -1)
+          (when (looking-at "─+$")
+            (with-silent-modifications
+              (put-text-property (point) (line-end-position)
+                                 'display (codex--app-server-composer-rule))))))
+      (codex--app-server-refresh-footer))))
+
 (defun codex--app-server-refresh-footer ()
   "Display session settings without adding text after the editable input."
   (when (and (overlayp codex--app-server-footer)
              (overlay-buffer codex--app-server-footer))
+    (setq codex--app-server-footer-width (codex--app-server-display-width)
+          codex--app-server-footer-empty (= codex--app-server-input-marker (point-max)))
     ;; A newline cannot anchor the cursor.  Give it a glyph at input end.
     (overlay-put codex--app-server-footer 'after-string
                  (concat (propertize " " 'cursor 1)
                          (propertize
                           (concat "\n" (codex--app-server-composer-rule)
-                                  "\n" (codex--app-server-composer-status-line))
+                                  "\n" (codex--app-server-composer-status-line)
+                                  (when codex--app-server-footer-empty
+                                    (if codex--app-server-shortcuts
+                                        "\n  ? / esc close"
+                                      "\n  ← for agents · ? for shortcuts")))
                           'face 'codex-app-server-status-face)))))
 
 (defun codex--app-server-composer-status-line ()
   "Return the CLI status line for the idle app-server composer."
   (let* ((metadata codex--app-server-header-metadata)
-         (model (codex--app-server-header-model-label nil metadata))
+         (model (or (alist-get 'displayName (codex--app-server-current-model-record))
+                    (codex--app-server-header-model-label nil metadata)))
          (effort (codex--app-server-header-effort metadata))
          (tier (codex--app-server-config-string "service_tier"))
          (directory (directory-file-name
-                     (codex--app-server-header-directory-label metadata))))
-    (concat "  " model
-            (if effort (concat " " effort) "")
-            (unless (member tier '(nil "default")) (concat " " tier))
-            (when codex--app-server-collaboration-mode
-              (concat " · " (capitalize codex--app-server-collaboration-mode)))
-            " · " directory)))
+                     (codex--app-server-header-directory-label metadata)))
+         (title (or codex--app-server-thread-title ""))
+         (label (concat "  " model
+                        (when effort (concat " " effort))
+                        (unless (member tier '(nil "default")) (concat " " tier))
+                        (when (equal codex--app-server-collaboration-mode "plan")
+                          " · Plan")
+                        " · " directory
+                        (unless (string-blank-p title)
+                          (concat " · " (string-join (split-string title) " "))))))
+    (codex--app-server-fit-status label (codex--app-server-display-width))))
+
+(defun codex--app-server-fit-status (label width)
+  "Fit LABEL in WIDTH columns, using the hint row while editing."
+  (cond
+   ((or codex--app-server-footer-empty (<= (string-width label) width))
+    (truncate-string-to-width label width nil nil "…"))
+   (t
+    (let* ((head (truncate-string-to-width label width))
+           (cut (or (and (string-match ".*[/ ]" head)
+                         (> (match-end 0) 2) (match-end 0))
+                    (length head))))
+      (concat (string-trim-right (substring label 0 cut)) "\n  "
+              (truncate-string-to-width
+               (string-trim-left (substring label cut)) (max 1 (- width 2))
+               nil nil "…"))))))
+
+(defun codex-app-server-toggle-shortcuts ()
+  "Show or hide the native shortcut legend above the empty composer."
+  (interactive)
+  (if codex--app-server-shortcuts
+      (codex--app-server-hide-shortcuts)
+    (let ((at (codex--app-server-output-point)))
+      (setq codex--app-server-shortcuts (make-overlay at at nil t t))
+      (overlay-put codex--app-server-shortcuts 'before-string
+                   (propertize
+                    (concat "\n  Keyboard shortcuts\n\n"
+                            "  Compose                       Session                       Transcript\n"
+                            "  /        Commands             ←        Agents               ⌃t    Open transcript\n"
+                            "  @        Mention files        C-g      Interrupt            F3    Find text\n"
+                            "  !        Shell command        C-c C-o  Expand output        q     Close\n"
+                            "  C-v      Paste image          C-c C-↑  More reasoning\n"
+                            "  C-c C-e  External editor      C-c C-↓  Less reasoning\n"
+                            "  C-c C-r  Search history\n\n")
+                    'face 'codex-app-server-status-face))))
+  (codex--app-server-refresh-footer))
+
+(defun codex--app-server-hide-shortcuts ()
+  "Remove the keyboard shortcut legend."
+  (when codex--app-server-shortcuts
+    (delete-overlay codex--app-server-shortcuts)
+    (setq codex--app-server-shortcuts nil)))
 
 (defun codex--app-server-weekly-limit-warning ()
   "Return the CLI weekly-limit warning text when usage is high."
@@ -2774,7 +2879,19 @@ than appends."
      (format "\n  >_ OpenAI Codex%s\n     %s\n\n"
              (if version (format " (v%s)" version) "")
              (abbreviate-file-name (directory-file-name directory)))
-     'codex-app-server-header-face)))
+     'codex-app-server-header-face)
+    ;; This is release-specific TUI copy, not a field in thread/start.
+    (when (equal version "0.179.0")
+      (codex--app-server-insert
+       (concat "  "
+               (string-join
+                (codex--app-server-wrap-cell
+                 (concat "Tip: Maximize usage with GPT-6.1 Sol. Try it on complex "
+                         "work for near-Astra performance at a lower cost.")
+                 (max 4 (- (codex--app-server-display-width) 2)))
+                "\n  ")
+               "\n\n")
+       'codex-app-server-header-face))))
 
 (defun codex--app-server-codex-version (user-agent)
   "Return the Codex version parsed from USER-AGENT, or nil when absent."
@@ -2873,8 +2990,8 @@ than appends."
     (codex--app-server-update-status-overlay)
     (force-mode-line-update)))
 
-(defun codex--app-server-turn-completed (_params)
-  "Record that the active app-server turn completed and flush queued input."
+(defun codex--app-server-turn-completed (params)
+  "Record completion from PARAMS and flush queued input."
   (codex--app-server-cleanup-active-image-files)
   (setq codex--app-server-turn-start-pending-p nil)
   (setq codex--app-server-turn-active-p nil)
@@ -2883,8 +3000,30 @@ than appends."
   (codex--app-server-refresh-status-timer)
   (force-mode-line-update)
   (codex--app-server-ensure-trailing-newline)
+  (codex--app-server-show-turn-time (alist-get 'turn params))
+  (codex--app-server-refresh-footer)
+  (codex--app-server-show-idle-completion-preview)
   (run-hooks 'codex-app-server-turn-completed-hook)
   (codex--app-server-flush-turn-queue))
+
+(defun codex--app-server-show-turn-time (turn)
+  "Display the duration and local completion time reported for TURN."
+  (when-let* (((equal "completed" (alist-get 'status turn)))
+              (duration (alist-get 'durationMs turn))
+              (end (alist-get 'completedAt turn))
+              ((numberp duration)) ((numberp end)))
+    (let ((seconds (floor duration 1000)))
+      (codex--app-server-insert-status
+       (format "  Worked for %s • %s"
+               (cond ((zerop seconds) "<1s")
+                     ((< seconds 60) (format "%ds" seconds))
+                     (t (format "%dm %ds" (/ seconds 60) (% seconds 60))))
+               (format-time-string "%H:%M" (seconds-to-time end))))
+      (codex--app-server-ensure-section-break)
+      (when (string-blank-p (or codex--app-server-thread-title ""))
+        (when-let* ((prompt (car (last codex--app-server-input-history))))
+          (setq codex--app-server-thread-title
+                (truncate-string-to-width prompt 120 nil nil "…")))))))
 
 (defun codex--app-server-thread-status-changed (params)
   "Handle a `thread/status/changed' notification with PARAMS.
@@ -2947,7 +3086,7 @@ in the transcript.  The server sends one of `disabled', `connecting',
     (let ((point (codex--app-server-output-point)))
       (setq codex--app-server-status-overlay (make-overlay point point))
       (overlay-put codex--app-server-status-overlay 'before-string
-                   (propertize (concat text "\n")
+                   (propertize (concat text "\n\n")
                                'face 'codex-app-server-status-face)))))
 
 (defun codex--app-server-mcp-startup-text ()
@@ -3394,6 +3533,7 @@ With no active turn, send the input immediately like Return."
                    (message "Could not read Codex reasoning levels: %S" error)
                  (setq codex--app-server-model-cache
                        (append (alist-get 'data result) nil))
+                 (codex--app-server-refresh-footer)
                  (dolist (delta codex--app-server-pending-reasoning-steps)
                    (codex--app-server-apply-reasoning-step delta)))
                (setq codex--app-server-pending-reasoning-steps nil)
@@ -4377,8 +4517,7 @@ event."
 
 (defun codex--app-server-render-history-user (item)
   "Render a historical user-message ITEM."
-  (codex--app-server-insert-message
-   codex--app-server-user-prefix
+  (codex--app-server-render-prompt
    (codex--app-server-content-text (alist-get 'content item))))
 
 (defun codex--app-server-render-history-agent (item)
@@ -5997,11 +6136,18 @@ attachments."
       (let ((submission (or submission
                             (codex--app-server-take-submission command))))
         (codex--app-server-record-input command)
-        (codex--app-server-insert-message codex--app-server-user-prefix command)
-        (codex--app-server-ensure-trailing-newline)
+        (codex--app-server-render-prompt command)
         (if codex--app-server-thread-id
             (codex--app-server-send-turn-input submission)
           (push submission codex--app-server-startup-submissions)))))))
+
+(defun codex--app-server-render-prompt (text)
+  "Render submitted TEXT with the terminal's blank rows above and below."
+  (codex--app-server-ensure-section-break)
+  (codex--app-server-insert "\n")
+  (codex--app-server-insert codex--app-server-user-prefix 'codex-app-server-role-face)
+  (codex--app-server-append-message text)
+  (codex--app-server-insert "\n\n\n"))
 
 (defun codex--app-server-record-input (command)
   "Record COMMAND in this buffer's input history."
