@@ -463,6 +463,8 @@ This may contain private environment values; never serialize or display it.")
 ;;;;; app-server backend implementation
 
 (declare-function gfm-mode "markdown-mode")
+(declare-function markdown-code-block-at-point-p "markdown-mode" (&optional pos))
+(declare-function markdown-link-at-pos "markdown-mode" (pos))
 (declare-function evil-local-mode "evil-core")
 (declare-function viper-mode "viper")
 (defvar markdown-hide-markup)
@@ -1158,7 +1160,11 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
 
 (defun codex--app-server-composer-rule ()
   "Return a horizontal rule that fits the composer window."
-  (make-string (max 1 (1- (window-body-width (get-buffer-window nil t)))) ?─))
+  (make-string (codex--app-server-display-width) ?─))
+
+(defun codex--app-server-display-width ()
+  "Return the usable width after accounting for font and continuation glyphs."
+  (max 1 (window-max-chars-per-line (get-buffer-window (current-buffer) t))))
 
 (defun codex--app-server-refresh-footer ()
   "Display session settings without adding text after the editable input."
@@ -3815,9 +3821,7 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
   "Show TEXT in LIMIT rows with FACE.
 Keep FULL under ID for expansion when the preview is folded."
   (let* ((start (codex--app-server-output-point))
-         ;; Reserve the continuation column so Emacs does not wrap a
-         ;; full-width preview again at the preceding whitespace.
-         (width (1- (window-body-width (get-buffer-window (current-buffer) t))))
+         (width (codex--app-server-display-width))
          (command (eq (car-safe id) 'command))
          (indent (if command "  │ " "    "))
          (preview (codex--app-server-preview-rows text (max 1 limit) width command))
@@ -4215,6 +4219,15 @@ event."
 
 (defun codex--app-server-render-transcript-agent (text)
   "Render transcript agent TEXT."
+  ;; Hard wrapping before Markdown parsing splits wide rows and loses cells.
+  (if (string-match-p "^[^\n]*|[^\n]*\n[ |:-]*-[ |:-]*$" text)
+      (progn
+        (setq codex--app-server-last-agent-message text)
+        (codex--app-server-render-history-agent (list (cons 'text text))))
+    (codex--app-server-render-wrapped-transcript text)))
+
+(defun codex--app-server-render-wrapped-transcript (text)
+  "Render TEXT with the transcript's explicit continuation indentation."
   (setq text (codex--app-server-transcript-cli-text text))
   (setq codex--app-server-last-agent-message text)
   (codex--app-server-ensure-section-break)
@@ -4432,11 +4445,17 @@ event."
   "Apply Markdown faces to the rendered agent message for ITEM."
   (codex--app-server-cancel-markdown-render)
   (setq codex--app-server-last-agent-message (alist-get 'text item))
-  (when-let* ((start (gethash (alist-get 'id item)
-                              codex--app-server-agent-items))
-              ((markerp start)))
-    (codex--app-server-fontify-markdown
-     (marker-position start) (codex--app-server-output-point))))
+  (let* ((id (alist-get 'id item))
+         (start (gethash id codex--app-server-agent-items))
+         (text codex--app-server-last-agent-message))
+    (cond
+     ((markerp start)
+      (codex--app-server-fontify-markdown
+       (marker-position start) (codex--app-server-output-point)))
+     ((and (not start) (stringp text) (not (string-empty-p text)))
+      ;; A provider can send only the completed item, with no deltas.
+      (puthash id t codex--app-server-agent-items)
+      (codex--app-server-render-history-agent item)))))
 
 (defun codex--app-server-fontify-markdown (start end)
   "Render Markdown over the region between START and END.
@@ -4456,38 +4475,235 @@ Uses `gfm-mode' when available, falling back to a built-in highlighter."
         (rendered (codex--app-server-markdown-rendered-string
                    (buffer-substring-no-properties start end))))
     (add-to-invisibility-spec 'markdown-markup)
-    (codex--app-server-transplant-markdown rendered start)))
+    ;; The last streaming pass may have ended inside a block or link.
+    (with-silent-modifications
+      (remove-list-of-text-properties
+       start end '(display invisible composition keymap mouse-face help-echo face))
+      (codex--app-server-transplant-markdown rendered start))))
 
 (defun codex--app-server-markdown-rendered-string (text)
   "Return TEXT fontified through `gfm-mode' with markup hidden.
 TEXT may be a partial stream, so a temporary final newline satisfies
 `markdown-mode' buffer-boundary assumptions without changing the result."
-  (with-temp-buffer
-    (insert text)
-    (let ((text-end (point)))
-      (unless (bolp)
-        (insert "\n"))
-      (delay-mode-hooks (gfm-mode))
-      (setq-local markdown-hide-markup t)
-      (setq-local markdown-regex-escape
-                  codex--app-server-markdown-escape-regexp)
-      ;; The CLI has no metadata extension, so a message that opens with
-      ;; `Summary: ...' is plain text, not a MultiMarkdown key/value block.
-      (setq-local markdown-regex-declarative-metadata regexp-unmatchable)
-      (setq-local markdown-regex-pandoc-metadata regexp-unmatchable)
-      (font-lock-ensure)
-      (buffer-substring (point-min) text-end))))
+  (let ((width (- (codex--app-server-display-width) 2)))
+    (with-temp-buffer
+      (insert text)
+      (let ((text-end (point)))
+        (unless (bolp)
+          (insert "\n"))
+        (delay-mode-hooks (gfm-mode))
+        (setq-local markdown-hide-markup t)
+        (setq-local markdown-regex-escape
+                    codex--app-server-markdown-escape-regexp)
+        ;; The CLI has no metadata extension, so a message that opens with
+        ;; `Summary: ...' is plain text, not a MultiMarkdown key/value block.
+        (setq-local markdown-regex-declarative-metadata regexp-unmatchable)
+        (setq-local markdown-regex-pandoc-metadata regexp-unmatchable)
+        (font-lock-ensure)
+        (codex--app-server-layout-markdown width)
+        (buffer-substring (point-min) text-end)))))
+
+(defun codex--app-server-layout-markdown (width)
+  "Add CLI display replacements to fontified Markdown within WIDTH columns."
+  (goto-char (point-min))
+  (codex--app-server-layout-links)
+  (goto-char (point-min))
+  (let (indents previous)
+    (while (not (eobp))
+      (cond
+       ((markdown-code-block-at-point-p)
+        (setq indents nil))
+       ((and (save-excursion (search-forward "|" (line-end-position) t))
+             (codex--app-server-layout-table width))
+        (setq indents nil))
+       ((looking-at "\\([ \t]*\\)\\([-+*]\\|[0-9]+[.)]\\)[ \t]+")
+        (let* ((indent (length (match-string 1)))
+               (marker (match-string-no-properties 2))
+               (end (match-end 2))
+               (gap (and previous (or (null indents) (< indent (car indents))))))
+          (while (and indents (<= indent (car indents))) (pop indents))
+          (put-text-property
+           (point) end 'codex-display
+           (concat (when gap "\n")
+                   (make-string (* 4 (length indents)) ?\s)
+                   (if (= (length marker) 1) "•" marker)))
+          (push indent indents)))
+       (t
+        (setq indents nil)
+        (when (looking-at " *\\(?:---+\\|\\*\\*\\*+\\|___+\\) *$")
+          (put-text-property (point) (line-end-position) 'codex-display "———"))))
+      (setq previous (not (looking-at-p "[ \t]*$")))
+      (forward-line 1))))
+
+(defun codex--app-server-layout-links ()
+  "Show link destinations beside labels, keeping the original mouse action."
+  (while (re-search-forward "\\[[^]\n]+\\](" nil t)
+    (let ((start (match-beginning 0))
+          (suffix (- (point) 2)))
+      (when (and (get-text-property start 'invisible)
+                 (not (markdown-code-block-at-point-p start)))
+        (pcase-let ((`(,from ,end ,label ,url . ,_) (markdown-link-at-pos start)))
+          (when (and (equal from start) (stringp url) (stringp label)
+                     (not (string-empty-p url)) (> end suffix))
+            (let* ((path (string-remove-prefix "file://" url))
+                   (target (if (file-name-absolute-p path)
+                               (file-relative-name (url-unhex-string path))
+                             url)))
+              (unless (equal label target)
+                (remove-list-of-text-properties suffix end '(invisible))
+                (put-text-property suffix end 'codex-display
+                                   (concat " (" target ")"))))
+            (goto-char end)))))))
+
+(defun codex--app-server-layout-table (width)
+  "Render a pipe table in WIDTH columns and move to its last row.
+Return nil without moving if the following line is not a separator."
+  (when (save-excursion
+          (forward-line 1)
+          (looking-at-p "[ \t|:-]*-[ \t|:-]*$"))
+    (let* ((header (codex--app-server-table-cells))
+           (spec (save-excursion (forward-line 1) (codex--app-server-table-cells))))
+      (when (and header (= (length header) (length spec))
+                 (cl-every (lambda (x) (string-match-p "\\`:?-+:?\\'" x)) spec))
+        (let ((start (point)) (rows (list header)))
+          (forward-line 1)
+          (while (save-excursion
+                   (forward-line 1)
+                   (search-forward "|" (line-end-position) t))
+            (forward-line 1)
+            (push (codex--app-server-table-cells) rows))
+          (save-excursion
+            (goto-char start)
+            (codex--app-server-display-table (nreverse rows) spec width))
+          t)))))
+
+(defun codex--app-server-table-cells ()
+  "Split this row on unescaped pipes and return its visible cell strings."
+  (save-excursion
+    (let ((end (line-end-position)) start cells)
+      (skip-chars-forward " \t" end)
+      (when (eq (char-after) ?|) (forward-char))
+      (setq start (point))
+      (while (re-search-forward "\\\\\\(.\\)\\||" end t)
+        (unless (match-beginning 1)
+          (push (codex--app-server-visible-cell start (1- (point))) cells)
+          (setq start (point))))
+      (unless (string-blank-p (buffer-substring-no-properties start end))
+        (push (codex--app-server-visible-cell start end) cells))
+      (nreverse cells))))
+
+(defun codex--app-server-visible-cell (start end)
+  "Return the visible text between START and END without Markdown delimiters."
+  (let (parts)
+    (while (< start end)
+      (let* ((display (get-text-property start 'codex-display))
+             (next (next-single-property-change
+                    start (if display 'codex-display 'invisible) nil end)))
+        (cond
+         (display (push display parts))
+         ((not (get-text-property start 'invisible))
+          (setq next (next-single-property-change start 'codex-display nil next))
+          (push (buffer-substring-no-properties start next) parts)))
+        (setq start next)))
+    (string-trim (apply #'concat (nreverse parts)))))
+
+(defun codex--app-server-display-table (rows spec width)
+  "Format ROWS using column alignment SPEC and available WIDTH."
+  (let* ((widths (codex--app-server-table-widths rows (length spec) width))
+         (heavy (codex--app-server-table-rule widths ?━))
+         (light (codex--app-server-table-rule widths ?─))
+         (first t))
+    (codex--app-server-display-row
+     (propertize (codex--app-server-table-row (car rows) widths spec) 'face 'bold))
+    (forward-line 1)
+    (codex--app-server-display-row heavy)
+    (dolist (row (cdr rows))
+      (forward-line 1)
+      (codex--app-server-display-row
+       (concat (unless first (concat light "\n"))
+               (codex--app-server-table-row row widths spec)))
+      (setq first nil))))
+
+(defun codex--app-server-display-row (text)
+  "Display TEXT over the current row without changing the source."
+  (remove-list-of-text-properties (point) (line-end-position) '(invisible))
+  (put-text-property (point) (line-end-position) 'codex-display text))
+
+(defun codex--app-server-table-widths (rows count width)
+  "Fit COUNT columns of ROWS to WIDTH with padding and two-column gutters."
+  (let ((sizes (make-vector count 3))
+        (budget (max (* 3 count) (- width (* 4 count) -2))))
+    (dolist (row rows)
+      (cl-loop for cell in row for i below count do
+               (aset sizes i (max (aref sizes i) (string-width cell)))))
+    (let ((remaining count) (sorted (sort (append sizes nil) #'<)))
+      (while (and sorted (<= (car sorted) (/ budget remaining)))
+        (cl-decf remaining)
+        (cl-decf budget (pop sorted)))
+      (mapcar (lambda (size)
+                (if (and (> remaining 0) (>= size (car sorted)))
+                    (prog1 (/ budget remaining)
+                      (cl-decf budget (/ budget remaining))
+                      (cl-decf remaining))
+                  size))
+              sizes))))
+
+(defun codex--app-server-table-rule (widths char)
+  "Join runs of CHAR following column WIDTHS."
+  (mapconcat (lambda (width) (make-string (+ 2 width) char)) widths "  "))
+
+(defun codex--app-server-table-row (row widths spec)
+  "Wrap and align ROW according to WIDTHS and SPEC."
+  (let ((columns (mapcar (lambda (width)
+                           (codex--app-server-wrap-cell (or (pop row) "") width))
+                         widths))
+        lines)
+    (while (seq-some #'identity columns)
+      (let ((cells nil))
+        (cl-loop for column on columns for width in widths for align in spec do
+                 (push (codex--app-server-align-cell
+                        (or (pop (car column)) "") width align)
+                       cells))
+        (push (string-trim-right (string-join (nreverse cells) "  ")) lines)))
+    (string-join (nreverse lines) "\n")))
+
+(defun codex--app-server-wrap-cell (text width)
+  "Wrap TEXT at word boundaries and split long tokens to fit WIDTH."
+  (setq text (subst-char-in-string ?\t ?\s text))
+  (if (<= (string-width text) width) (list text)
+    (with-temp-buffer
+      (insert text)
+      (goto-char (point-min))
+      (let (lines)
+        (while (not (eobp))
+          (narrow-to-region (point) (point-max))
+          (when (and (> (move-to-column width) width) (> (point) (1+ (point-min))))
+            (backward-char))
+          (unless (or (eobp) (eq (char-after) ?\s))
+            (when-let* ((space (save-excursion (search-backward " " nil t))))
+              (goto-char space)))
+          (push (buffer-substring-no-properties (point-min) (point)) lines)
+          (skip-chars-forward " "))
+        (nreverse lines)))))
+
+(defun codex--app-server-align-cell (text width spec)
+  "Pad TEXT to WIDTH as specified by the Markdown separator SPEC."
+  (let* ((space (max 0 (- width (string-width text))))
+         (left (cond ((not (string-suffix-p ":" spec)) 0)
+                     ((string-prefix-p ":" spec) (/ space 2))
+                     (t space))))
+    (concat (make-string (1+ left) ?\s) text (make-string (1+ (- space left)) ?\s))))
 
 (defun codex--app-server-transplant-markdown (rendered start)
   "Copy display properties from RENDERED onto the buffer from START.
-Like the Codex CLI, inline emphasis markup is hidden (via `invisible')
-while block markup such as heading and list markers stays visible, so
-the `display' property that `gfm-mode' uses to hide block markers is
-deliberately not copied."
+Use only our CLI replacements, not the editor-specific display properties
+from Markdown mode (for example, its own heading and alignment styles)."
   (let ((pos 0)
         (len (length rendered)))
     (while (< pos len)
       (let ((next (or (next-property-change pos rendered) len)))
+        (when-let* ((display (get-text-property pos 'codex-display rendered)))
+          (put-text-property (+ start pos) (+ start next) 'display display))
         (dolist (prop '(face invisible composition keymap mouse-face help-echo))
           (when-let* ((value (get-text-property pos prop rendered)))
             (put-text-property (+ start pos) (+ start next) prop value)))

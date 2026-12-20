@@ -5612,6 +5612,57 @@ pluses belong to the file and are not unified-diff markers."
     (should (eq (get-text-property (1- (point)) 'face)
                 'codex-app-server-reasoning-face))))
 
+(ert-deftest codex-test-app-server-completed-without-deltas ()
+  "A completed response without streaming deltas is visible exactly once."
+  (with-temp-buffer
+    (setq codex--app-server-agent-items (make-hash-table :test 'equal))
+    (dotimes (_ 2)
+      (codex--app-server-fontify-completed-message
+       '((id . "a") (text . "Reply without deltas"))))
+    (should (equal (buffer-string) "• Reply without deltas"))))
+
+(ert-deftest codex-test-app-server-layout-markdown-table ()
+  "Match the terminal layout without replacing the original Markdown."
+  (skip-unless (require 'markdown-mode nil t))
+  (let ((text "| Key | Value |\n| --- | --- |\n| A | **42** |\n| B | x \\| y |\n\nAfter table."))
+    (with-temp-buffer
+      (codex--app-server-render-transcript-agent text)
+      (should (equal (buffer-string) (concat "• " text)))
+      (goto-char (+ (point-min) 2))
+      (dolist (line '(" Key    Value" "━━━━━  ━━━━━━━" " A      42"
+                      "─────  ───────\n B      x | y"))
+        (should (equal (get-text-property (point) 'display) line))
+        (forward-line 1))
+      (search-forward "After table.")
+      (should-not (get-text-property (1- (point)) 'display)))))
+
+(ert-deftest codex-test-app-server-table-width-and-alignment ()
+  "Fit wide tables and account for double-width characters."
+  (should (equal (codex--app-server-table-widths
+                  '(("Red" "Blue" "Green") ("Other" "0123456789" "Details")) 3 28)
+                 '(5 6 7)))
+  (should (equal (codex--app-server-table-widths
+                  (list (make-list 3 (make-string 60 ?x))) 3 98)
+                 '(29 29 30)))
+  (should (equal (codex--app-server-wrap-cell "界界界" 4) '("界界" "界")))
+  (should (equal (codex--app-server-wrap-cell "one two three" 8) '("one two" "three")))
+  (should (equal (codex--app-server-align-cell "42" 5 "---:") "    42 "))
+  (should (equal (codex--app-server-align-cell "42" 6 ":--:") "   42   ")))
+
+(ert-deftest codex-test-app-server-list-link-and-code-display ()
+  "List spacing, link targets and rules match the CLI outside code fences."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (insert "Intro [example](file.md)\n- one\n- two\n  - inner\n\n---\n\n")
+    (insert "```text\n- skip\nA | B\n--- | ---\n```\n")
+    (codex--app-server-fontify-markdown (point-min) (point-max))
+    (goto-char (point-min))
+    (search-forward "example")
+    (should (equal (get-text-property (point) 'display) " (file.md)"))
+    (dolist (expected '("\n•" "•" "    •" nil "———" nil nil nil nil nil))
+      (forward-line 1)
+      (should (equal (get-text-property (point) 'display) expected)))))
+
 (ert-deftest codex-test-app-server-streams-markdown-progressively ()
   "Markdown is fontified mid-stream, not only when the message completes."
   (with-temp-buffer
