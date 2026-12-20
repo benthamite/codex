@@ -5962,7 +5962,7 @@ pluses belong to the file and are not unified-diff markers."
     (goto-char (point-min))
     (forward-line 2)
     (let ((row (get-text-property (point) 'display)))
-      (should (string-match-p "xᵢ" row))
+      (should (string-match-p "x\u0304ᵢ" row))
       (should (string-match-p (regexp-quote "\\(\\unknown{x_i}\\)") row)))))
 
 (ert-deftest codex-test-app-server-math-annotations-resize ()
@@ -6031,6 +6031,101 @@ pluses belong to the file and are not unified-diff markers."
               (should (equal (buffer-substring-no-properties start (codex--app-server-output-point))
                              (concat source "\n\\]")))))
         (codex--app-server-cancel-markdown-render)))))
+
+(ert-deftest codex-test-math-tex-accepts-math-only ()
+  "Allow mathematical notation, never message-supplied TeX programs."
+  (dolist (source '("\\bar{x}" "\\sqrt[3]{8}" "P(A\\mid B)" "\\mathbb{E}[X]"
+                    "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}"
+                    "\\begin{cases}1 & x\\ge0\\\\0 & x<0\\end{cases}"
+                    "\\underbrace{a}_{\\text{Saved}}-\\underbrace{b}_{\\text{Spent}}"
+                    "\\sum_{i=1}^{n} \\frac{a_i}{\\sqrt[3]{b_i}}"))
+    (should (codex--tex-document source t)))
+  (dolist (bad '("\\input{file}" "\\include{file}" "\\usepackage{foo}" "\\write18{cmd}"
+                 "\\openin1=file" "\\def\\x{1}" "\\special{raw}" "\\catcode" "^^5cinput"
+                 "\\csname input\\endcsname" "a%comment" "\\begin{document}x\\end{document}"
+                 "\\begin{matrix}a\\end{array}" "\\begin{matrix}a" "x}\\input{file}{"
+                 "\\begin{align*}a&=1\\\\\\write18{cmd}\\end{align*}" "$x$" "\\"))
+    (should-not (codex--tex-document bad t)))
+  (should-not (codex--tex-document (make-string 16385 ?x) t))
+  (should (equal (codex--tex-normalize "\\begin{align*}x&=2\\\\y&=3\\end{align*}")
+                 "\\begin{aligned}x&=2\\\\y&=3\\end{aligned}"))
+  (should (equal (codex--tex-normalize "x∈ℝ") "x\\in \\mathbb{R}"))
+  (should (equal (codex--math-render "\\bar{x}" nil) "x\u0304"))
+  (should-not (codex--math-render "\\hat{xy}" nil)))
+
+(ert-deftest codex-test-math-tex-graphical-markup ()
+  "Detect complete expressions in Markdown, lists and table cells."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (let ((codex--tex-running t) (codex--tex-queue nil)
+          (codex-app-server-math-renderer 'auto)
+          (source (concat "Unclosed \\(tag\n\n"
+                          "Price $100 or $200, $x_i$, \\(\\bar{x}\\).\n\n"
+                          "`\\(code\\)`\n\n```math\n$code$\n```\n\n"
+                          "\\begin{align*}a &= b\\\\c &= d\\end{align*}\n\n"
+                          "| A | B |\n|---|---|\n| 1 | \\(P(A\\mid B)\\) |\n\n"
+                          "\\[\n\\underbrace{unfinished}")))
+      (insert source)
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _frame) t))
+                ((symbol-function 'codex--app-server-display-width) (lambda () 100)))
+        (dotimes (_ 2) (codex--app-server-fontify-markdown (point-min) (point-max))))
+      (should (equal (buffer-string) source))
+      (should (equal (mapcar (lambda (job) (cadar job)) codex--tex-queue)
+                     '("x_i" "\\bar{x}" "\\begin{align*}a &= b\\\\c &= d\\end{align*}"
+                       "P(A\\mid B)")))
+      (should (seq-every-p (lambda (job) (= (length (cdr job)) 1)) codex--tex-queue))
+      (let ((codex-app-server-math-renderer 'source))
+        (codex--app-server-fontify-markdown (point-min) (point-max)))
+      (should-not (text-property-not-all (point-min) (point-max) 'codex-tex nil))
+      (should-not (codex--tex-current-p (cadar codex--tex-queue) (caar codex--tex-queue))))))
+
+(ert-deftest codex-test-math-tex-stale-result ()
+  "A finished preview must not cover a revised reply or a draft."
+  (let ((codex--tex-running t) codex--tex-queue
+        (key '("$x$" "x" nil)))
+    (with-temp-buffer
+      (insert (propertize "$x$" 'codex-tex key) "draft")
+      (codex--tex-request 1 key)
+      (delete-region 1 4)
+      (codex--tex-finish nil "Bad formula")
+      (should (equal (buffer-string) "draft"))
+      (should-not (get-text-property 1 'help-echo))
+      (should-not (get-text-property 1 'display)))
+    (should-not codex--tex-running)
+    (should-not codex--tex-queue)))
+
+(ert-deftest codex-test-math-tex-local-pipeline ()
+  "Typeset actual SVG, recover from bad input, keep source and point."
+  (skip-unless (and (executable-find "latex") (executable-find "dvisvgm")
+                    (require 'markdown-mode nil t)))
+  (let (codex--tex-queue codex--tex-running
+        (codex-app-server-math-renderer 'auto)
+        (deadline (+ (float-time) 30))
+        (source (concat "\\(\\bar{x}\\) then \\(\\frac{x}\\).\n\n"
+                        "\\[\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}\\]\n\n"
+                        "$$\\sqrt[3]{8} = 2$$")))
+    (with-temp-buffer
+      (insert source)
+      ;; Batch Emacs can inspect the SVG bytes but cannot paint them.
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _frame) t))
+                ((symbol-function 'codex--app-server-display-width) (lambda () 100)))
+        (codex--app-server-fontify-markdown (point-min) (point-max)))
+      (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'svg)))
+                ((symbol-function 'codex--tex-image) (lambda (result) (car result))))
+        (while (and codex--tex-running (< (float-time) deadline))
+          (accept-process-output nil 0.05)))
+      (should-not codex--tex-running)
+      (should (= (point) (point-max)))
+      (should (equal source (buffer-string)))
+      (goto-char 1)
+      (dolist (part '("\\bar" "\\frac" "pmatrix" "\\sqrt"))
+        (search-forward part)
+        (let ((svg (get-text-property (point) 'display)))
+          (if (equal part "\\frac")
+              (progn (should-not svg)
+                     (should (get-text-property (point) 'help-echo)))
+            (should (string-match-p "<svg " svg))
+            (should (string-match-p "<path " svg))))))))
 
 (ert-deftest codex-test-app-server-math-layout ()
   "Exercise Unicode scripts, alignment, grouping and unknown expressions."

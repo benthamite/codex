@@ -88,6 +88,12 @@ DISPLAY allows stacked fractions, limits and annotated underbraces."
   (skip-chars-forward " ")
   (codex--math-atom nil depth))
 
+(defconst codex--math-accents
+  '(("bar" . "\u0304") ("overline" . "\u0305") ("vec" . "\u20d7")
+    ("hat" . "\u0302") ("widehat" . "\u0302") ("tilde" . "\u0303")
+    ("widetilde" . "\u0303") ("dot" . "\u0307") ("ddot" . "\u0308"))
+  "Combining accents for single characters in a text terminal.")
+
 (defun codex--math-command (display depth)
   "Read a command after a backslash at DEPTH, with DISPLAY layout."
   (let ((start (point)))
@@ -95,9 +101,12 @@ DISPLAY allows stacked fractions, limits and annotated underbraces."
       (if (eobp) (throw 'codex-math-literal nil) (forward-char)))
     (let ((name (buffer-substring-no-properties start (point))))
       (cond
-       ((member name '("text" "mathrm" "mathbf" "mathit" "operatorname"
-                       "bar" "hat" "vec" "tilde" "dot" "ddot" "widehat" "widetilde"))
+       ((member name '("text" "mathrm" "operatorname"))
         (codex--math-argument depth))
+       ((assoc name codex--math-accents)
+        (let ((base (codex--math-argument depth)))
+          (unless (= (length base) 1) (throw 'codex-math-literal nil))
+          (concat base (cdr (assoc name codex--math-accents)))))
        ((equal name "mathbb")
         (or (cdr (assoc (codex--math-argument depth)
                         '(("R" . "ℝ") ("N" . "ℕ") ("Q" . "ℚ") ("Z" . "ℤ") ("C" . "ℂ"))))

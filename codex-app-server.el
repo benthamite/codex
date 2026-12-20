@@ -23,6 +23,7 @@
 ;;; Code:
 (require 'cl-lib)
 (require 'codex-math)
+(require 'codex-math-tex)
 (require 'face-remap)
 (require 'json)
 (require 'seq)
@@ -174,6 +175,15 @@ When non-nil and `markdown-mode' is available, completed assistant
 messages are rendered with Markdown faces and hidden markup.  Otherwise
 a lightweight built-in highlighter is used."
   :type 'boolean
+  :group 'codex-app-server)
+
+(defcustom codex-app-server-math-renderer 'auto
+  "How to display math inside Markdown replies.
+The default, `auto', uses local LaTeX and dvisvgm in graphical frames,
+and Unicode in text terminals.  Select `unicode' for text everywhere or
+`source' to keep the original notation.  Typesetting failures leave
+source intact with an explanation on hover."
+  :type '(choice (const auto) (const unicode) (const source))
   :group 'codex-app-server)
 
 (defcustom codex-app-server-max-command-output-lines 3
@@ -524,7 +534,13 @@ This may contain private environment values; never serialize or display it.")
 (defvar markdown-regex-pandoc-metadata)
 
 (defconst codex--app-server-math-open
-  (regexp-opt '("\\[" "\\(" "$$" "$"))
+  (regexp-opt
+   (append '("\\[" "\\(" "$$" "$")
+           (mapcar (lambda (name) (format "\\begin{%s}" name))
+                   (append codex--tex-environments
+                           (mapcar #'car codex--tex-displays)
+                           (mapcar (lambda (env) (concat (car env) "*"))
+                                   codex--tex-displays)))))
   "Delimiters recognized before Markdown interprets math as emphasis.")
 
 (defconst codex--app-server-markdown-escape-regexp
@@ -1261,6 +1277,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
                                  'display (codex--app-server-composer-rule))))))
       (let ((width (- (codex--app-server-display-width) 2)))
         (codex--app-server-resize-math width)
+        (codex--tex-render-region (point-min) (codex--app-server-output-point) t)
         (codex--app-server-resize-blocks width))
       (codex--app-server-refresh-footer))))
 
@@ -4720,15 +4737,20 @@ Uses `gfm-mode' when available, falling back to a built-in highlighter."
     ;; The last streaming pass may have ended inside a block or link.
     (with-silent-modifications
       (remove-list-of-text-properties
-       start end '(display invisible composition keymap mouse-face help-echo face codex-math codex-block))
+       start end '(display invisible composition keymap mouse-face help-echo face
+                          codex-math codex-tex codex-tex-result codex-block))
       (put-text-property start end 'wrap-prefix (get-text-property start 'line-prefix))
-      (codex--app-server-transplant-markdown rendered start))))
+      (codex--app-server-transplant-markdown rendered start)
+      (codex--tex-render-region start end))))
 
 (defun codex--app-server-markdown-rendered-string (text)
   "Return TEXT fontified through `gfm-mode' with markup hidden.
 TEXT may be a partial stream, so a temporary final newline satisfies
 `markdown-mode' buffer-boundary assumptions without changing the result."
-  (let ((width (- (codex--app-server-display-width) 2)))
+  (let ((width (- (codex--app-server-display-width) 2))
+        (renderer (pcase codex-app-server-math-renderer
+                    ('auto (if (display-graphic-p) 'latex 'unicode))
+                    (other other))))
     (with-temp-buffer
       (insert text)
       (let ((text-end (point)))
@@ -4745,25 +4767,25 @@ TEXT may be a partial stream, so a temporary final newline satisfies
         (let ((spans (and (string-match-p codex--app-server-math-open text)
                           (progn
                             (syntax-propertize (point-max))
-                            (codex--app-server-mask-math)))))
+                            (codex--app-server-mask-math renderer)))))
           (font-lock-ensure)
-          (codex--app-server-display-math spans width)
+          (codex--app-server-display-math spans width renderer)
           (codex--app-server-layout-markdown width)
           (buffer-substring (point-min) text-end))))))
 
-(defun codex--app-server-mask-math ()
-  "Reserve TeX spans in the scratch buffer, returning their display data.
+(defun codex--app-server-mask-math (renderer)
+  "Reserve TeX spans in the scratch buffer for RENDERER.
 Keep positions identical to the source.  Markdown must never parse subscripts
 as emphasis, or standalone minus signs as heading underlines."
   (goto-char (point-min))
-  (let (spans)
+  (let (spans (case-fold-search nil))
     (while (re-search-forward codex--app-server-math-open nil t)
       (let ((beg (match-beginning 0))
             (open (match-string-no-properties 0)))
         (unless (or (codex--app-server-escaped-p beg)
                     (markdown-code-block-at-point-p beg)
                     (markdown-inline-code-at-pos-p beg))
-          (when-let* ((span (codex--app-server-math-span beg open)))
+          (when-let* ((span (codex--app-server-math-span beg open renderer)))
             (push span spans)))))
     (dolist (span spans)
       (pcase-let ((`(,beg ,end . ,_) span))
@@ -4778,18 +4800,31 @@ as emphasis, or standalone minus signs as heading underlines."
     (goto-char pos)
     (cl-oddp (skip-chars-backward "\\\\"))))
 
-(defun codex--app-server-math-span (beg open)
-  "Read math after OPEN at BEG, reserving incomplete display blocks too."
+(defun codex--app-server-math-span (beg open renderer)
+  "Read math after OPEN at BEG for RENDERER, reserving partial blocks."
   (let* ((start (point))
          (bracket (equal open "\\["))
          (dollar (equal open "$"))
-         (close (pcase open ("\\[" "\\]") ("\\(" "\\)") (_ open)))
-         (block (and (or bracket (equal open "$$"))
+         (environment (string-prefix-p "\\begin{" open))
+         (close (if environment (concat "\\end" (substring open 6))
+                  (pcase open ("\\[" "\\]") ("\\(" "\\)") (_ open))))
+         (block (and (or environment bracket (equal open "$$"))
                      (save-excursion
                        (goto-char beg)
                        (skip-chars-backward " \t")
                        (bolp))))
-         (limit (unless block (line-end-position)))
+         (limit (cond
+                 (block nil)
+                 ((and (eq renderer 'latex) (not dollar) (not (equal open "$$")))
+                  ;; An unclosed inline delimiter must not swallow the next
+                  ;; paragraph, code fence or a later formula.
+                  (save-excursion
+                    (when (re-search-forward
+                           (concat "^[ \t]*$\\|^[ \t]*" (regexp-opt '("~~~" "```"))
+                                   "\\|" (regexp-quote open))
+                           nil t)
+                      (match-beginning 0))))
+                 (t (line-end-position))))
          (end (save-excursion
                 (let (found)
                   (while (and (not found) (search-forward close limit t))
@@ -4801,7 +4836,7 @@ as emphasis, or standalone minus signs as heading underlines."
       ;; The closing delimiter may arrive in a later delta.  Leave the
       ;; scratch buffer's final newline available to GFM.
       (goto-char (1- (point-max)))
-      (list beg (point) t nil))
+      (list beg (point) t nil nil))
      (end
       (let* ((stop (- end (length close)))
              (display (and block (save-excursion
@@ -4809,28 +4844,36 @@ as emphasis, or standalone minus signs as heading underlines."
                                    (skip-chars-forward " \t")
                                    (eolp)))))
         (when (and (> stop start)
-                   (or (not bracket) display)
+                   (or (not bracket) display (eq renderer 'latex))
                    (not (and dollar
                              (or (memq (char-after start) '(?\s ?\t))
                                  (memq (char-before stop) '(?\s ?\t))
                                  (and (char-after end) (<= ?0 (char-after end) ?9))))))
           (goto-char end)
-          (list beg end display
-                (or (and (or display (not (equal open "$$")))
-                         (codex--math-render (buffer-substring-no-properties start stop)
-                                             display))
-                    ;; Table cells read inline values from the masked buffer.
-                    (and (not display) (buffer-substring-no-properties beg end))))))))))
+          (let* ((raw (buffer-substring-no-properties beg end))
+                 (source (if environment raw (buffer-substring-no-properties start stop))))
+            (list beg end display
+                  (or (and (eq renderer 'unicode)
+                           (or display (not (equal open "$$")))
+                           (codex--math-render source display))
+                      ;; Table cells read inline values from the masked buffer.
+                      (and (not display) raw))
+                  (list raw source (or display environment))))))))))
 
-(defun codex--app-server-display-math (spans width)
-  "Project math SPANS onto the scratch buffer at WIDTH columns."
+(defun codex--app-server-display-math (spans width renderer)
+  "Mark math SPANS for RENDERER in a scratch buffer of WIDTH columns."
   (dolist (span spans)
-    (pcase-let ((`(,beg ,end ,block ,rendered) span))
+    (pcase-let ((`(,beg ,end ,block ,rendered ,key) span))
       (set-text-properties beg end nil)
-      (when rendered
-        (when block
+      (when key
+        (when (eq renderer 'latex)
+          (put-text-property beg end 'codex-tex key))
+        (when (eq renderer 'source)
+          (setq rendered (car key)))
+        (when (and block rendered (eq renderer 'unicode))
           (put-text-property beg end 'codex-math rendered))
-        (when (or (not block) (codex--app-server-math-fits-p rendered width))
+        (when (and rendered (or (not block)
+                                (codex--app-server-math-fits-p rendered width)))
           (put-text-property beg end 'codex-display rendered))))))
 
 (defun codex--app-server-math-fits-p (text width)
@@ -5028,31 +5071,60 @@ Return nil without moving if the following line is not a separator."
          (widths (codex--app-server-table-widths rows count width metrics))
          (prop (if live 'display 'codex-display))
          (end (save-excursion (forward-line (length rows)) (line-end-position))))
-    (remove-list-of-text-properties (point) end (list prop 'invisible))
     (unless live
       ;; Save parsed cells, since once displayed a row hides its inline markup.
       (put-text-property (point) (1+ (point)) 'codex-block (list 'table rows spec)))
-    (cond
-     ((and (cdr rows)
-           (or (null widths)
-               (codex--app-server-table-records-p (cdr rows) widths metrics)))
-      (put-text-property (point) end prop
-                         (codex--app-server-table-records rows metrics width)))
-     (widths
-      (let ((light (codex--app-server-table-rule widths ?─))
-            (first t))
-        (put-text-property
-         (point) (line-end-position) prop
-         (propertize (codex--app-server-table-row (car rows) widths spec) 'face 'bold))
-        (forward-line 1)
-        (put-text-property (point) (line-end-position) prop
-                           (codex--app-server-table-rule widths ?━))
-        (dolist (row (cdr rows))
+    (if (text-property-not-all (point) end 'codex-tex nil)
+        (codex--app-server-tex-table rows (or widths (make-list count 3)) prop)
+      (remove-list-of-text-properties (point) end (list prop 'invisible))
+      (cond
+       ((and (cdr rows)
+             (or (null widths)
+                 (codex--app-server-table-records-p (cdr rows) widths metrics)))
+        (put-text-property (point) end prop
+                           (codex--app-server-table-records rows metrics width)))
+       (widths
+        (let ((light (codex--app-server-table-rule widths ?─))
+              (first t))
+          (put-text-property
+           (point) (line-end-position) prop
+           (propertize (codex--app-server-table-row (car rows) widths spec) 'face 'bold))
           (forward-line 1)
           (put-text-property (point) (line-end-position) prop
-                             (concat (unless first (concat light "\n"))
-                                     (codex--app-server-table-row row widths spec)))
-          (setq first nil)))))))
+                             (codex--app-server-table-rule widths ?━))
+          (dolist (row (cdr rows))
+            (forward-line 1)
+            (put-text-property (point) (line-end-position) prop
+                               (concat (unless first (concat light "\n"))
+                                       (codex--app-server-table-row row widths spec)))
+            (setq first nil))))))))
+
+(defun codex--app-server-tex-table (rows widths prop)
+  "Align ROWS using WIDTHS and PROP without covering equation images.
+A display string replacing a whole row cannot itself display images.
+Replace only the pipes between cells with graphical tab stops."
+  (let ((start (point)))
+    (dotimes (row (1+ (length rows)))
+      (let ((end (line-end-position)) (column 2) (remaining widths))
+        (if (= row 1)
+            (put-text-property (point) end prop
+                               (codex--app-server-table-rule widths ?━))
+          (when (and (zerop row) (eq prop 'codex-display))
+            (add-face-text-property (point) end 'bold))
+          (skip-chars-forward " \t" end)
+          (let ((first (point)))
+            (while (search-forward "|" end t)
+              (let ((pos (1- (point))))
+                (unless (or (get-text-property pos 'codex-tex)
+                            (codex--app-server-escaped-p pos))
+                  (put-text-property
+                   pos (point) prop
+                   (if (or (= pos first) (not (cdr remaining)))
+                       ""
+                     (cl-incf column (+ 4 (pop remaining)))
+                     (list 'space :align-to column))))))))
+        (forward-line 1)))
+    (goto-char start)))
 
 (defun codex--app-server-resize-blocks (width)
   "Reflow tables and list spacing at WIDTH without re-fontifying messages."
@@ -5248,7 +5320,7 @@ alignment and other display properties in the scratch buffer."
                          '(markdown-header-delimiter-face markdown-header-rule-face)))
           (put-text-property (+ start pos) (+ start next) 'display ""))
         (dolist (prop '(face invisible composition keymap mouse-face help-echo
-                        codex-math codex-block wrap-prefix))
+                        codex-math codex-tex codex-block wrap-prefix))
           (when-let* ((value (get-text-property pos prop rendered)))
             (when (eq prop 'face)
               (let ((faces (ensure-list value)))
