@@ -2622,7 +2622,11 @@ assertion in `eat--t-cur-left' on the following cursor move."
     (codex--app-server-render-completed-command
      '((id . "b") (command . "cat f")
        (commandActions . (((type . "read") (name . "f"))))
-       (exitCode . 0) (aggregatedOutput . "hidden contents")))
+       (exitCode . 0) (durationMs . 1975) (aggregatedOutput . "hidden contents")))
+    (codex--app-server-render-completed-command
+     '((id . "c") (command . "cat g")
+       (commandActions . (((type . "read") (name . "g"))))
+       (exitCode . 0) (aggregatedOutput . "more contents")))
     (should (string-match-p (regexp-quote "• Ran false\n  └ (no output)") (buffer-string)))
     (let (view)
       (cl-letf (((symbol-function 'view-buffer)
@@ -2633,7 +2637,8 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (unwind-protect
           (with-current-buffer view
             (should (string-search "$ false\n✗ (1) • 7ms" (buffer-string)))
-            (should (string-search "$ cat f\nhidden contents\n✓" (buffer-string)))
+            (should (string-search "$ cat f\nhidden contents\n✓ • 1.98s\n\n$ cat g"
+                                   (buffer-string)))
             (should-not (string-search "unsent" (buffer-string))))
         (kill-buffer view)))))
 
@@ -8574,6 +8579,31 @@ and {type:\"exitedReviewMode\", review:\"<the full review text>\"}."
                 (review . "Finding 1: check the nil case")))))
     (should (string-match-p "Review finished" (buffer-string)))
     (should (string-match-p "check the nil case" (buffer-string)))))
+
+(ert-deftest codex-test-app-server-running-command-lifecycle ()
+  "Keep live previews out of history and remove just the completed command."
+  (with-temp-buffer
+    (setq-local codex--app-server-terminal-names (make-hash-table :test 'equal)
+                codex--app-server-command-items (make-hash-table :test 'equal)
+                codex--app-server-turn-active-p t)
+    (codex--app-server-setup-input-region)
+    (insert "draft")
+    (dolist (id '("a" "b"))
+      (codex--app-server-record-terminal-name
+       `((item (type . "commandExecution") (id . ,id) (command . ,(concat "echo " id))))))
+    (should (string-search "2 background terminals running" (codex--app-server-working-text)))
+    (codex--app-server-render-completed-item
+     '((item (type . "commandExecution") (id . "a") (command . "echo a"))))
+    (let ((text (overlay-get codex--app-server-status-overlay 'before-string)))
+      (should (string-search "• Running echo b\n\n• Working" text))
+      (should (string-search "1 background terminal running" text))
+      (should-not (string-search "echo a" text)))
+    (should (string-search "• Ran echo a" (buffer-string)))
+    (should-not (string-search "Running" (buffer-string)))
+    (codex--app-server-abandon-turn)
+    (should-not codex--app-server-running-commands)
+    (should-not codex--app-server-status-overlay)
+    (should (equal (codex--app-server-input-text) "draft"))))
 
 (ert-deftest codex-test-app-server-renders-terminal-interaction ()
   "Show stdin sent to a background terminal, named by its command.

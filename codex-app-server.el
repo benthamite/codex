@@ -287,6 +287,9 @@ before the server has reported.")
 (defvar-local codex--app-server-command-items nil
   "Hash table of rendered app-server command output items.")
 
+(defvar-local codex--app-server-running-commands nil
+  "Alist of current command item ids and their temporary preview strings.")
+
 (defvar-local codex--app-server-terminal-names nil
   "Hash table mapping command item id to the command it ran.
 Used to name a background terminal when rendering stdin sent to it, since
@@ -2770,15 +2773,28 @@ than appends."
         (buffer (generate-new-buffer "*Codex transcript*")))
     (with-current-buffer buffer
       (let ((inhibit-read-only t))
-        (insert "/ T R A N S C R I P T /\n")
+        (let* ((title "/ T R A N S C R I P T /")
+               (width (codex--app-server-display-width)))
+          (insert (truncate-string-to-width
+                   (concat title (apply #'concat (make-list (/ width 2) " /"))) width)
+                  "\n"))
         (dolist (block blocks)
           (pcase-let ((`(,from ,to ,item) block))
             (when (and (eq source (marker-buffer from))
                        (<= start from to end))
               (insert-buffer-substring source start from)
+              (codex--app-server-ensure-section-break)
+              (goto-char (point-max))
               (codex--app-server-transcript-command item)
+              ;; Exploration groups keep their final newline outside the
+              ;; block, whereas a Ran block includes it.
+              (when (eq (with-current-buffer source (char-before to)) ?\n)
+                (insert "\n"))
               (setq start to))))
-        (insert-buffer-substring source start end))
+        (insert-buffer-substring source start end)
+        ;; The CLI omits the startup tip from the detailed view.
+        (when-let* ((tip (text-property-any (point-min) (point-max) 'codex-startup-tip t)))
+          (delete-region tip (next-single-property-change tip 'codex-startup-tip nil (point-max)))))
       (local-set-key (kbd "<f3>") #'isearch-forward)
       (goto-char (point-max)))
     (view-buffer buffer #'kill-buffer)))
@@ -2793,7 +2809,9 @@ than appends."
     (insert (cond ((not (integerp exit)) (or (alist-get 'status item) ""))
                   ((zerop exit) "✓")
                   (t (format "✗ (%d)" exit)))
-            (if (numberp duration) (format " • %dms" duration) "") "\n")))
+            (cond ((not (numberp duration)) "")
+                  ((< duration 1000) (format " • %dms" duration))
+                  (t (format " • %.2fs" (/ duration 1000.0)))))))
 
 (defun codex-app-server-expand-output ()
   "Show the full output of the folded Codex command block at point."
@@ -2883,14 +2901,16 @@ than appends."
     ;; This is release-specific TUI copy, not a field in thread/start.
     (when (equal version "0.179.0")
       (codex--app-server-insert
-       (concat "  "
-               (string-join
-                (codex--app-server-wrap-cell
-                 (concat "Tip: Maximize usage with GPT-6.1 Sol. Try it on complex "
-                         "work for near-Astra performance at a lower cost.")
-                 (max 4 (- (codex--app-server-display-width) 2)))
-                "\n  ")
-               "\n\n")
+       (propertize
+        (concat "  "
+                (string-join
+                 (codex--app-server-wrap-cell
+                  (concat "Tip: Maximize usage with GPT-6.1 Sol. Try it on complex "
+                          "work for near-Astra performance at a lower cost.")
+                  (max 4 (- (codex--app-server-display-width) 2)))
+                 "\n  ")
+                "\n\n")
+        'codex-startup-tip t)
        'codex-app-server-header-face))))
 
 (defun codex--app-server-codex-version (user-agent)
@@ -2983,6 +3003,7 @@ than appends."
   (let ((turn (alist-get 'turn params)))
     (setq codex--app-server-turn-start-pending-p nil)
     (setq codex--app-server-current-turn-id (alist-get 'id turn))
+    (setq codex--app-server-running-commands nil)
     (setq codex--app-server-turn-active-p t)
     (setq codex--app-server-turn-diff nil)
     (setq codex--app-server-turn-start-time (float-time))
@@ -2994,6 +3015,7 @@ than appends."
   "Record completion from PARAMS and flush queued input."
   (codex--app-server-cleanup-active-image-files)
   (setq codex--app-server-turn-start-pending-p nil)
+  (setq codex--app-server-running-commands nil)
   (setq codex--app-server-turn-active-p nil)
   (setq codex--app-server-current-turn-id nil)
   (codex--app-server-update-status-overlay)
@@ -3046,6 +3068,7 @@ input, because no turn finished normally and the queue belongs to the
 turn the user expects to run next."
   (codex--app-server-cleanup-active-image-files)
   (setq codex--app-server-turn-start-pending-p nil)
+  (setq codex--app-server-running-commands nil)
   (setq codex--app-server-turn-active-p nil)
   (setq codex--app-server-current-turn-id nil)
   (codex--app-server-update-status-overlay)
@@ -3072,10 +3095,18 @@ in the transcript.  The server sends one of `disabled', `connecting',
 
 (defun codex--app-server-working-text ()
   "Return the CLI-style working status text for an active turn."
-  (format "• Working (%ds • esc to interrupt)"
-          (if codex--app-server-turn-start-time
-              (floor (- (float-time) codex--app-server-turn-start-time))
-            0)))
+  (let* ((elapsed (if codex--app-server-turn-start-time
+                      (floor (- (float-time) codex--app-server-turn-start-time))
+                    0))
+         (count (length codex--app-server-running-commands))
+         (time (if (< elapsed 60) (format "%ds" elapsed)
+                 (format "%dm %ds" (/ elapsed 60) (% elapsed 60))))
+         (line (format "• Working (%s • esc to interrupt)" time)))
+    (if (zerop count) line
+      (concat (mapconcat #'cdr (reverse codex--app-server-running-commands) "\n\n")
+              "\n\n" line
+              (format " · %d background terminal%s running" count (if (= count 1) "" "s"))
+              " · /ps to view · /stop to close"))))
 
 (defun codex--app-server-update-status-overlay ()
   "Show or refresh the in-buffer working status line above the prompt."
@@ -3084,7 +3115,7 @@ in the transcript.  The server sends one of `disabled', `connecting',
                              (codex--app-server-working-text))
                         (codex--app-server-mcp-startup-text))))
     (let ((point (codex--app-server-output-point)))
-      (setq codex--app-server-status-overlay (make-overlay point point))
+      (setq codex--app-server-status-overlay (make-overlay point point nil t t))
       (overlay-put codex--app-server-status-overlay 'before-string
                    (propertize (concat text "\n\n")
                                'face 'codex-app-server-status-face)))))
@@ -3761,7 +3792,12 @@ pending and in-progress steps."
   "Render completed app-server item details from PARAMS when needed."
   (let ((item (alist-get 'item params)))
     (pcase (alist-get 'type item)
-      ("commandExecution" (codex--app-server-render-completed-command item))
+      ("commandExecution"
+       (codex--app-server-render-completed-command item)
+       (when (assoc (alist-get 'id item) codex--app-server-running-commands)
+         (setq codex--app-server-running-commands
+               (assoc-delete-all (alist-get 'id item) codex--app-server-running-commands))
+         (codex--app-server-update-status-overlay)))
       ("fileChange" (codex--app-server-render-completed-filechange item))
       ("mcpToolCall" (codex--app-server-render-completed-tool-call item))
       ("webSearch" (codex--app-server-render-completed-web-search item))
@@ -3864,18 +3900,20 @@ process id."
        (codex--app-server-indent-output (split-string stdin "\n"))))))
 
 (defun codex--app-server-record-terminal-name (params)
-  "Record the command of a starting commandExecution item from PARAMS.
-`item/commandExecution/terminalInteraction' names the terminal only by
-process id, while the CLI shows the command, so take the label from the
-item that started it."
+  "Remember a starting command from PARAMS and preview it during the turn.
+Keep its name for later terminal interactions even after the preview is gone."
   (let ((item (alist-get 'item params)))
     (when (equal (alist-get 'type item) "commandExecution")
       (when-let* ((id (alist-get 'id item))
-                  (command (codex--app-server-strip-shell-wrapper
-                            (codex--app-server-string-or-empty
-                             (alist-get 'command item)))))
-        (unless (string-empty-p command)
-          (puthash id command codex--app-server-terminal-names))))))
+                  (command (codex--app-server-command-display item))
+                  ((not (string-empty-p command))))
+        (puthash id command codex--app-server-terminal-names)
+        (when codex--app-server-turn-active-p
+          (setf (alist-get id codex--app-server-running-commands nil nil #'equal)
+                (string-trim-right
+                 (car (codex--app-server-format-preview
+                       (concat "• Running " command) 3 (cons 'command id)))))
+          (codex--app-server-update-status-overlay))))))
 
 (defun codex--app-server-render-explored (names)
   "Render file reads NAMES as an `Explored' block, aggregating reads.
@@ -3961,13 +3999,25 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
   "Show TEXT in LIMIT rows with FACE.
 Keep FULL under ID for expansion when the preview is folded."
   (let* ((start (codex--app-server-output-point))
-         (width (codex--app-server-display-width))
+         (preview (codex--app-server-format-preview text limit id)))
+    (codex--app-server-insert (car preview) face)
+    (when (> (cdr preview) 0)
+      (unless codex--app-server-full-outputs
+        (setq codex--app-server-full-outputs (make-hash-table :test 'equal)))
+      (puthash id full codex--app-server-full-outputs)
+      (let ((inhibit-read-only t))
+        (put-text-property start (codex--app-server-output-point)
+                           'codex-output-id id)))))
+
+(defun codex--app-server-format-preview (text limit id)
+  "Return (DISPLAY . HIDDEN) for TEXT with row LIMIT and command or output ID."
+  (let* ((width (codex--app-server-display-width))
          (command (eq (car-safe id) 'command))
          (indent (if command "  │ " "    "))
          (preview (codex--app-server-preview-rows text (max 1 limit) width command))
          (rows (car preview))
          (hidden (cdr preview)))
-    (codex--app-server-insert
+    (cons
      (concat (string-join rows (concat "\n" indent))
              (when (> hidden 0)
                (format "\n%s%s+%d %s%s" indent (if command "… " "") hidden
@@ -3978,14 +4028,7 @@ Keep FULL under ID for expansion when the preview is folded."
                               " (⌃t to view transcript)")
                              (t " (C-c C-o to expand)"))))
              "\n")
-     face)
-    (when (> hidden 0)
-      (unless codex--app-server-full-outputs
-        (setq codex--app-server-full-outputs (make-hash-table :test 'equal)))
-      (puthash id full codex--app-server-full-outputs)
-      (let ((inhibit-read-only t))
-        (put-text-property start (codex--app-server-output-point)
-                           'codex-output-id id)))))
+     hidden)))
 
 (defun codex--app-server-preview-rows (text limit width command)
   "Return visible rows and the omitted line count for TEXT.
@@ -6735,7 +6778,8 @@ The Codex CLI shows one blank line between successive output items."
           (codex--app-server-dismiss-verifications)
           (let ((message (format "Codex app-server %s"
                                  (string-trim event))))
-            (setq codex--app-server-turn-active-p nil
+            (setq codex--app-server-running-commands nil
+                  codex--app-server-turn-active-p nil
                   codex--app-server-turn-start-pending-p nil
                   codex--app-server-current-turn-id nil
                   codex--app-server-turn-start-time nil

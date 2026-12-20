@@ -328,7 +328,7 @@
       "status": "wont-implement"
     },
     "item/started": {
-      "note": "not rendered -- the CLI renders items on completion. Used only to record a commandExecution's command, so terminalInteraction can name the terminal as the CLI does.",
+      "note": "The running command appears above Working until completion. Its name also identifies the terminal in later terminalInteraction events.",
       "status": "handled"
     },
     "item/tool/call": {
