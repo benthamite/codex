@@ -3723,7 +3723,9 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
   "Show TEXT in LIMIT rows with FACE and an optional visible SUFFIX.
 Keep FULL under ID for expansion when the preview is folded."
   (let* ((start (codex--app-server-output-point))
-         (width (window-body-width (get-buffer-window (current-buffer) t)))
+         ;; Reserve the continuation column so Emacs does not wrap a
+         ;; full-width preview again at the preceding whitespace.
+         (width (1- (window-body-width (get-buffer-window (current-buffer) t))))
          (command (eq (car-safe id) 'command))
          (indent (if command "  │ " "    "))
          (preview (codex--app-server-preview-rows text (max 1 limit) width command))
@@ -3732,7 +3734,8 @@ Keep FULL under ID for expansion when the preview is folded."
     (codex--app-server-insert
      (concat (string-join rows (concat "\n" indent))
              (when (> hidden 0)
-               (format "\n%s… +%d lines (C-c C-o to expand)" indent hidden))
+               (format "\n%s… +%d %s (C-c C-o to expand)"
+                       indent hidden (if (= hidden 1) "line" "lines")))
              suffix "\n")
      face)
     (when (> hidden 0)
@@ -3759,7 +3762,7 @@ and count remaining logical lines, including a partly shown one."
             (narrow-to-region start (point-max))
             (when (> (move-to-column columns) columns)
               (backward-char)))
-          (when (and command (> (- (point) start) 4)
+          (when (and (> (- (point) start) 4)
                      (not (eolp)) (not (looking-at-p " ")))
             (let ((break (save-excursion (search-backward " " (+ start 4) t))))
               (when break (goto-char break))))
@@ -3767,7 +3770,7 @@ and count remaining logical lines, including a partly shown one."
             (push (buffer-substring-no-properties start (point)) rows))
           (cl-incf count)
           (cond ((eolp) (unless (eobp) (forward-char)))
-                (command (skip-chars-forward " ")))))
+                ((eq (char-after) ?\s) (forward-char)))))
       (cons (nreverse rows)
             (+ (max 0 (- count limit)) (count-lines (point) (point-max)))))))
 

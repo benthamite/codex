@@ -2589,6 +2589,11 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (should (string-match-p "• Ran git status --short" text))
       (should-not (string-match-p "Malformed app-server message" text)))))
 
+(ert-deftest codex-test-app-server-wraps-results-between-words ()
+  "Output uses the same word boundaries as commands."
+  (should (equal (codex--app-server-preview-rows "  └ abcde fghij klmno" 3 12 nil)
+                 '(("  └ abcde" "fghij" "klmno") . 0))))
+
 (ert-deftest codex-test-app-server-folds-wrapped-command-and-result ()
   "Cap both previews even when neither contains a newline."
   (with-temp-buffer
@@ -2602,7 +2607,7 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (should (equal out (gethash "long" codex--app-server-full-outputs)))
       (should (= 2 (how-many "C-c C-o to expand" (point-min) (point-max))))
       (dolist (line (split-string (buffer-string) "\n"))
-        (should (<= (string-width line) (window-body-width)))))))
+        (should (< (string-width line) (window-body-width)))))))
 
 (ert-deftest codex-test-app-server-early-input-after-header ()
   "An initial submission stays below the banner even before startup."
