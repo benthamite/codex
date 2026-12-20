@@ -4032,23 +4032,28 @@ Keep FULL under ID for expansion when the preview is folded."
 
 (defun codex--app-server-preview-rows (text limit width command)
   "Return visible rows and the omitted line count for TEXT.
-Wrap at WIDTH, reserving four columns for continuations.  For a COMMAND
+Wrap at WIDTH.  Keep the label width for command continuations even though
+the tree prefix occupies only four columns.  For a COMMAND
 count all wrapped rows.  For potentially large results stop at LIMIT
 and count remaining logical lines, including a partly shown one."
   (with-temp-buffer
     (insert text)
     (goto-char (point-min))
-    (let ((count 0) rows)
+    (let ((count 0)
+          (reserve (if (and command (looking-at "• [^ \n]+ ")) (- (match-end 0) (point)) 4))
+          rows)
       (while (and (not (eobp)) (or command (< count limit)))
         (let ((start (point))
-              (columns (max 8 (if (zerop count) width (- width 4)))))
+              (columns (max 8 (if (zerop count) width (- width reserve)))))
           (save-restriction
             (narrow-to-region start (point-max))
             (when (> (move-to-column columns) columns)
               (backward-char)))
           (when (and (> (- (point) start) 4)
                      (not (eolp)) (not (looking-at-p " ")))
-            (let ((break (save-excursion (search-backward " " (+ start 4) t))))
+            (let* ((minimum (if (zerop count) reserve 0))
+                   (break (and (> (point) (+ start minimum))
+                               (save-excursion (search-backward " " (+ start minimum) t)))))
               (when break (goto-char break))))
           (when (< count limit)
             (push (buffer-substring-no-properties start (point)) rows))

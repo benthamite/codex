@@ -2665,6 +2665,14 @@ assertion in `eat--t-cur-left' on the following cursor move."
   (should (equal (codex--app-server-preview-rows "  └ abcde fghij klmno" 3 12 nil)
                  '(("  └ abcde" "fghij" "klmno") . 0))))
 
+(ert-deftest codex-test-app-server-wraps-command-with-label-width ()
+  "A 76-column continuation fits at 82 columns, but not at 80 or 81."
+  (let ((text (concat "• Ran echo " (string-join (make-list 50 "abcdefghij") " "))))
+    (dolist (width '(80 81 82))
+      (let ((result (codex--app-server-preview-rows text 3 width t)))
+        (should (= (length (cadr (car result))) (if (= width 82) 76 65)))
+        (should (= (cdr result) (if (= width 82) 5 6)))))))
+
 (ert-deftest codex-test-app-server-folds-wrapped-command-and-result ()
   "Cap both previews even when neither contains a newline."
   (with-temp-buffer
