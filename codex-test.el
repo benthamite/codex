@@ -2235,6 +2235,27 @@ assertion in `eat--t-cur-left' on the following cursor move."
     (should (= (point-max) codex--app-server-input-marker))
     (should (equal (codex--app-server-input-text) ""))))
 
+(ert-deftest codex-test-app-server-styles-session-elements ()
+  "Style distinct UI elements while leaving the draft editable and unstyled."
+  (with-temp-buffer
+    (codex--app-server-setup-input-region)
+    (codex--app-server-render-header '((cwd . "/tmp")))
+    (codex--app-server-render-prompt "Submitted")
+    (codex--app-server-render-ran-command '((command . "echo hello") (exitCode . 0)))
+    (insert "Draft")
+    (should-not (get-text-property (1- (point)) 'face))
+    (goto-char (point-min))
+    (dolist (entry '((">_" . codex-app-server-command-face)
+                     ("OpenAI Codex" . bold)
+                     ("Submitted" . codex-app-server-user-face)
+                     ("Ran" . bold)
+                     ("echo" . codex-app-server-command-face)))
+      (search-forward (car entry))
+      (should (memq (cdr entry) (ensure-list (get-text-property (1- (point)) 'face)))))
+    (let ((footer (overlay-get codex--app-server-footer 'after-string)))
+      (should (text-property-any 0 (length footer) 'face 'codex-app-server-model-face footer))
+      (should (text-property-any 0 (length footer) 'face 'codex-app-server-directory-face footer)))))
+
 (ert-deftest codex-test-app-server-status-uses-hint-row-for-drafts ()
   "Truncate at idle and split at a directory boundary when typing."
   (let ((label "  Model · /project/results") (codex--app-server-footer-empty t))

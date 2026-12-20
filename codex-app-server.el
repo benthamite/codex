@@ -84,8 +84,39 @@ message rather than interrupting the session.")
 
 
 (defface codex-app-server-role-face
-  '((t :inherit font-lock-keyword-face :weight bold))
+  '((t :inherit shadow))
   "Face for role labels in app-server Codex buffers."
+  :group 'codex-app-server)
+
+(defface codex-app-server-user-face
+  '((((class color) (background dark)) :background "#444444" :foreground "#eeeeee" :extend t)
+    (((class color) (background light)) :background "#eeeeee" :foreground "#303030" :extend t)
+    (t :inherit highlight :extend t))
+  "Face for submitted user messages and their padding."
+  :group 'codex-app-server)
+
+(defface codex-app-server-accent-face
+  '((((class color) (background dark)) :foreground "#ff87af")
+    (t :inherit font-lock-keyword-face))
+  "Face for the startup tip and Markdown emphasis."
+  :group 'codex-app-server)
+
+(defface codex-app-server-model-face
+  '((((class color) (background dark)) :foreground "#ffd7af")
+    (t :inherit font-lock-type-face))
+  "Face for the active model and reasoning settings."
+  :group 'codex-app-server)
+
+(defface codex-app-server-directory-face
+  '((((class color) (background dark)) :foreground "#afd7af")
+    (t :inherit font-lock-string-face))
+  "Face for the directory below the composer."
+  :group 'codex-app-server)
+
+(defface codex-app-server-list-face
+  '((((class color) (background dark)) :foreground "#87d7d7")
+    (t :inherit font-lock-builtin-face))
+  "Face for Markdown list markers."
   :group 'codex-app-server)
 
 (defface codex-app-server-status-face
@@ -99,17 +130,19 @@ message rather than interrupting the session.")
   :group 'codex-app-server)
 
 (defface codex-app-server-heading-face
-  '((t :inherit bold))
+  '((((class color) (background dark)) :foreground "#ffaf87" :weight bold)
+    (t :inherit bold))
   "Face for Markdown headings in app-server Codex buffers."
   :group 'codex-app-server)
 
 (defface codex-app-server-code-face
-  '((t :inherit font-lock-constant-face))
+  '((t :underline t))
   "Face for Markdown code in app-server Codex buffers."
   :group 'codex-app-server)
 
 (defface codex-app-server-command-face
-  '((t :inherit font-lock-builtin-face))
+  '((((class color) (background dark)) :foreground "#5fafff")
+    (t :inherit font-lock-builtin-face))
   "Face for command lines in app-server Codex buffers."
   :group 'codex-app-server)
 
@@ -1075,7 +1108,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
       (add-text-properties start (point)
                            '(read-only t face codex-app-server-status-face))
       (add-text-properties (- (point) (length prompt)) (point)
-                           '(field codex-app-server-prompt
+                           '(field codex-app-server-prompt face bold
                                    inhibit-line-move-field-capture t))
       (put-text-property (1- (point)) (point) 'rear-nonsticky t)
       (setq codex--app-server-output-marker (copy-marker start t))
@@ -1132,7 +1165,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
     (setq codex--app-server-completion-preview-face-cookies
           (mapcar (lambda (face)
                     (face-remap-add-relative
-                     face 'codex-prompt-autosuggestion-face))
+                     face 'codex-prompt-autosuggestion-face '(:underline nil)))
                   '(completion-preview
                     completion-preview-common
                     completion-preview-exact)))))
@@ -1229,16 +1262,17 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
     (setq codex--app-server-footer-width (codex--app-server-display-width)
           codex--app-server-footer-empty (= codex--app-server-input-marker (point-max)))
     ;; A newline cannot anchor the cursor.  Give it a glyph at input end.
-    (overlay-put codex--app-server-footer 'after-string
-                 (concat (propertize " " 'cursor 1)
-                         (propertize
-                          (concat "\n" (codex--app-server-composer-rule)
-                                  "\n" (codex--app-server-composer-status-line)
-                                  (when codex--app-server-footer-empty
-                                    (if codex--app-server-shortcuts
-                                        "\n  ? / esc close"
-                                      "\n  ← for agents · ? for shortcuts")))
-                          'face 'codex-app-server-status-face)))))
+    (overlay-put
+     codex--app-server-footer 'after-string
+     (concat (propertize " " 'cursor 1)
+             "\n" (propertize (codex--app-server-composer-rule)
+                              'face 'codex-app-server-status-face)
+             "\n" (codex--app-server-composer-status-line)
+             (when codex--app-server-footer-empty
+               (if codex--app-server-shortcuts
+                   "\n  ? / esc close"
+                 (concat "\n  " (propertize "←" 'face 'bold) " for agents · "
+                         (propertize "?" 'face 'bold) " for shortcuts")))))))
 
 (defun codex--app-server-composer-status-line ()
   "Return the CLI status line for the idle app-server composer."
@@ -1250,12 +1284,13 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
          (directory (directory-file-name
                      (codex--app-server-header-directory-label metadata)))
          (title (or codex--app-server-thread-title ""))
-         (label (concat "  " model
-                        (when effort (concat " " effort))
-                        (unless (member tier '(nil "default")) (concat " " tier))
-                        (when (equal codex--app-server-collaboration-mode "plan")
-                          " · Plan")
-                        " · " directory
+         (settings (concat model
+                           (when effort (concat " " effort))
+                           (unless (member tier '(nil "default")) (concat " " tier))
+                           (when (equal codex--app-server-collaboration-mode "plan")
+                             " · Plan")))
+         (label (concat "  " (propertize settings 'face 'codex-app-server-model-face)
+                        " · " (propertize directory 'face 'codex-app-server-directory-face)
                         (unless (string-blank-p title)
                           (concat " · " (string-join (split-string title) " "))))))
     (codex--app-server-fit-status label (codex--app-server-display-width))))
@@ -2894,24 +2929,21 @@ than appends."
               (copy-marker (point-min) t)
             codex--app-server-output-marker)))
     (codex--app-server-insert
-     (format "\n  >_ OpenAI Codex%s\n     %s\n\n"
-             (if version (format " (v%s)" version) "")
-             (abbreviate-file-name (directory-file-name directory)))
-     'codex-app-server-header-face)
+     (concat "\n  " (propertize ">_ " 'face 'codex-app-server-command-face)
+             (propertize "OpenAI Codex" 'face 'bold)
+             (propertize (concat (when version (format " (v%s)" version))
+                                 "\n     " (abbreviate-file-name (directory-file-name directory))
+                                 "\n\n")
+                         'face 'codex-app-server-header-face)))
     ;; This is release-specific TUI copy, not a field in thread/start.
     (when (equal version "0.179.0")
-      (codex--app-server-insert
-       (propertize
-        (concat "  "
-                (string-join
-                 (codex--app-server-wrap-cell
-                  (concat "Tip: Maximize usage with GPT-6.1 Sol. Try it on complex "
-                          "work for near-Astra performance at a lower cost.")
-                  (max 4 (- (codex--app-server-display-width) 2)))
-                 "\n  ")
-                "\n\n")
-        'codex-startup-tip t)
-       'codex-app-server-header-face))))
+      (let* ((text (concat "Tip: Maximize usage with GPT-6.1 Sol. Try it on complex "
+                           "work for near-Astra performance at a lower cost."))
+             (rows (codex--app-server-wrap-cell
+                    text (max 4 (- (codex--app-server-display-width) 2))))
+             (tip (concat "  " (string-join rows "\n  ") "\n\n")))
+        (put-text-property 2 6 'face '(bold codex-app-server-accent-face) tip)
+        (codex--app-server-insert (propertize tip 'codex-startup-tip t))))))
 
 (defun codex--app-server-codex-version (user-agent)
   "Return the Codex version parsed from USER-AGENT, or nil when absent."
@@ -3863,12 +3895,13 @@ rendering it the result of a review would not appear in the buffer."
       (setq codex--app-server-explore-files nil)
       (codex--app-server-insert
        (concat (if (equal (alist-get 'type action) "search")
-                   (if-let* ((query (alist-get 'query action)))
-                       (concat "Search " query (when path (concat " in " path)))
-                     (concat "Search " cmd))
-                 (concat "List " (or path cmd)))
-               suffix)
-       'codex-app-server-command-face)
+                   (concat (propertize "Search " 'face 'codex-app-server-command-face)
+                           (if-let* ((query (alist-get 'query action)))
+                               (concat query (when path (concat " in " path)))
+                             cmd))
+                 (concat (propertize "List " 'face 'codex-app-server-command-face)
+                         (or path cmd)))
+               suffix))
       (setq codex--app-server-explore-end
             (copy-marker (codex--app-server-output-point))))))
 
@@ -3937,8 +3970,10 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
   (if (codex--app-server-explore-active-p)
       (codex--app-server-insert "\n    " 'codex-app-server-command-face)
     (codex--app-server-ensure-section-break)
-    (codex--app-server-insert (concat codex--app-server-bullet "Explored\n  └ ")
-                              'codex-app-server-command-face)))
+    (codex--app-server-insert
+     (concat (propertize codex--app-server-bullet 'face 'codex-app-server-role-face)
+             (propertize "Explored" 'face 'bold)
+             (propertize "\n  └ " 'face 'codex-app-server-status-face)))))
 
 (defun codex--app-server-begin-explore (names)
   "Start a new read line listing file NAMES."
@@ -3946,8 +3981,7 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
   (setq codex--app-server-explore-files names)
   (setq codex--app-server-explore-start
         (copy-marker (codex--app-server-output-point) nil))
-  (codex--app-server-insert (codex--app-server-explore-body names)
-                            'codex-app-server-command-face)
+  (codex--app-server-insert (codex--app-server-explore-body names))
   (setq codex--app-server-explore-end
         (copy-marker (codex--app-server-output-point) nil)))
 
@@ -3963,13 +3997,13 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
         (goto-char codex--app-server-explore-end)
         (let ((start (point)))
           (insert text)
-          (put-text-property start (point) 'face 'codex-app-server-command-face)
           (add-text-properties start (point) '(read-only t front-sticky t))
           (set-marker codex--app-server-explore-end (point)))))))
 
 (defun codex--app-server-explore-body (names)
   "Return the `Read NAME, NAME' tree line for explored NAMES."
-  (concat "Read " (string-join names ", ")))
+  (concat (propertize "Read " 'face 'codex-app-server-command-face)
+          (string-join names ", ")))
 
 (defun codex--app-server-render-ran-command (item)
   "Render a non-read command ITEM as a `• Ran' block with folded output."
@@ -3983,10 +4017,14 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
                    (alist-get 'aggregatedOutput item)))))
     (let ((start (codex--app-server-output-point)))
       (codex--app-server-insert-preview
-       (concat "• Ran " command) 3 (cons 'command id) command
-       'codex-app-server-command-face)
+       (concat "• Ran " command) 3 (cons 'command id) command nil)
       (let ((inhibit-read-only t))
         (put-text-property start (1+ start) 'face (if failed 'error 'success))
+        (put-text-property (+ start 2) (+ start 5) 'face 'bold)
+        (save-excursion
+          (goto-char (+ start 6))
+          (when (looking-at "[^ \t\n]+")
+            (put-text-property (point) (match-end 0) 'face 'codex-app-server-command-face)))
         (when (integerp exit)
           (put-text-property start (codex--app-server-output-point)
                              'help-echo (format "Exit code %d" exit)))))
@@ -4040,7 +4078,9 @@ and count remaining logical lines, including a partly shown one."
     (insert text)
     (goto-char (point-min))
     (let ((count 0)
-          (reserve (if (and command (looking-at "• [^ \n]+ ")) (- (match-end 0) (point)) 4))
+          (reserve (if (and command (looking-at "• [^ \n]+ "))
+                       (- (match-end 0) (point))
+                     4))
           rows)
       (while (and (not (eobp)) (or command (< count limit)))
         (let ((start (point))
@@ -4700,6 +4740,13 @@ TEXT may be a partial stream, so a temporary final newline satisfies
       (cond
        ((markdown-code-block-at-point-p)
         (setq indents nil))
+       ((looking-at "\\(#+\\) ")
+        (put-text-property
+         (point) (line-end-position) 'face
+         (if (= (length (match-string 1)) 1)
+             '(bold underline codex-app-server-accent-face)
+           'codex-app-server-heading-face))
+        (setq indents nil))
        ((and (save-excursion (search-forward "|" (line-end-position) t))
              (codex--app-server-layout-table width))
         (setq indents nil))
@@ -4713,7 +4760,8 @@ TEXT may be a partial stream, so a temporary final newline satisfies
            (point) end 'codex-display
            (concat (when gap "\n")
                    (make-string (* 4 (length indents)) ?\s)
-                   (if (= (length marker) 1) "•" marker)))
+                   (propertize (if (= (length marker) 1) "•" marker)
+                               'face 'codex-app-server-list-face)))
           (push indent indents)))
        (t
         (setq indents nil)
@@ -4837,7 +4885,8 @@ Return nil without moving if the following line is not a separator."
 
 (defun codex--app-server-table-rule (widths char)
   "Join runs of CHAR following column WIDTHS."
-  (mapconcat (lambda (width) (make-string (+ 2 width) char)) widths "  "))
+  (propertize (mapconcat (lambda (width) (make-string (+ 2 width) char)) widths "  ")
+              'face 'codex-app-server-status-face))
 
 (defun codex--app-server-table-row (row widths spec)
   "Wrap and align ROW according to WIDTHS and SPEC."
@@ -4893,6 +4942,15 @@ from Markdown mode (for example, its own heading and alignment styles)."
           (put-text-property (+ start pos) (+ start next) 'display display))
         (dolist (prop '(face invisible composition keymap mouse-face help-echo))
           (when-let* ((value (get-text-property pos prop rendered)))
+            (when (eq prop 'face)
+              (let ((faces (ensure-list value)))
+                (cond
+                 ((memq 'markdown-bold-face faces)
+                  (setq value '(bold codex-app-server-accent-face)))
+                 ((memq 'markdown-italic-face faces)
+                  (setq value '(italic codex-app-server-accent-face)))
+                 ((memq 'markdown-inline-code-face faces)
+                  (setq value 'codex-app-server-code-face)))))
             (put-text-property (+ start pos) (+ start next) prop value)))
         (setq pos next)))))
 
@@ -6192,10 +6250,14 @@ attachments."
 (defun codex--app-server-render-prompt (text)
   "Render submitted TEXT with the terminal's blank rows above and below."
   (codex--app-server-ensure-section-break)
-  (codex--app-server-insert "\n")
-  (codex--app-server-insert codex--app-server-user-prefix 'codex-app-server-role-face)
-  (codex--app-server-append-message text)
-  (codex--app-server-insert "\n\n\n"))
+  (let ((start (codex--app-server-output-point))
+        (inhibit-read-only t))
+    (codex--app-server-insert "\n")
+    (codex--app-server-insert codex--app-server-user-prefix 'bold)
+    (codex--app-server-append-message text)
+    (codex--app-server-insert "\n\n\n")
+    (add-face-text-property start (1- (codex--app-server-output-point))
+                            'codex-app-server-user-face t)))
 
 (defun codex--app-server-record-input (command)
   "Record COMMAND in this buffer's input history."
