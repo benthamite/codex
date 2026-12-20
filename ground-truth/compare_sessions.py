@@ -75,6 +75,33 @@ a | b
     "wide": ([], "| Red | Blue | Green |\n|---|---|---|\n| Name | "
              + "Longer text " * 12 + " | Details |\n| Other | "
              + "0123456789" * 15 + " | --- |"),
+    "math": ([], r"""## A quantity
+
+\[
+\underbrace{vH}_{\text{First quantity}}
++
+\underbrace{sS}_{\text{Second quantity}}
++
+\underbrace{B}_{\text{Additional benefits}}
+-
+\underbrace{cC}_{\text{Direct cost}}
+-
+\underbrace{vT}_{\text{Time deducted}}
+\]
+
+- \(H\) is a number.
+- \(v_i\) is another.
+
+Inline \(a_1 + x^2 = c^3\). Normal *emphasis* and **bold**.
+
+
+| Supported | Literal |
+|---|---|
+| \(\bar{x}_1\) | \(\unknown{x_i}\) |
+
+\[\frac{1}{2} + \frac{2}{3}\]
+
+`\(x_i\)` and $100 or $200."""),
     "no-delta": ([], "Plain answer.\nNext line."),
     "long-title": ([], "Short reply."),
     "follow-up": ([], "## Top\n\nA [link](https://example.org) and **bold**."),

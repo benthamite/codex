@@ -25,6 +25,10 @@ CLI 0.179.0. Eat renders both PTYs, giving Emacs one extra column for its
 continuation glyph. The comparison checks the session from its banner
 through the status and hints, including the cursor before and after typing.
 The follow-up case presses Return and checks the whole two-turn session.
+The math case checks inline expressions, table cells, fractions and a display
+equation that fits at 100 columns and stays literal at 80. Graphical Emacs
+uses the theme's Markdown heading faces and hides the heading markers.
+The terminal comparison expects the CLI's visible hashes.
 It ignores trailing spaces, elapsed time and the clock. A missing expected
 state or a text difference fails the run. It does not compare color, Emacs
 chrome, intermediate animation frames or the results of separate model calls.

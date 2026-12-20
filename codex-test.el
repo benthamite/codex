@@ -5833,38 +5833,142 @@ pluses belong to the file and are not unified-diff markers."
       (should (equal opened-url "https://example.com/")))))
 
 (ert-deftest codex-test-app-server-markdown-escapes-only-punctuation ()
-  "Backslash escapes follow CommonMark, as in the CLI: a backslash before
-a bracket is hidden, but `\\Delta' keeps its backslash."
+  "Keep unsupported math verbatim, and use CommonMark escapes outside math."
   (skip-unless (require 'markdown-mode nil t))
   (with-temp-buffer
-    (rename-buffer "*codex:/tmp/app-server-md-escape/*" t)
+    (insert "A \\[literal and \\Delta\n\n\\[\n\\Delta Q_e(t)=Q_a(t\\mid\\text{edit})\n\\]\n"
+            "Inline $x^2$ and \\(y_i\\).\n")
+    (codex--app-server-fontify-markdown (point-min) (point-max))
+    (goto-char (point-min))
+    (search-forward "\\[")
+    (should (get-text-property (match-beginning 0) 'invisible))
+    (search-forward "\\Delta")
+    (should-not (get-text-property (match-beginning 0) 'invisible))
+    (search-forward "\\[")
+    (should-not (get-text-property (match-beginning 0) 'invisible))
+    (search-forward "x^2")
+    (should (equal (get-text-property (1- (point)) 'display) "x²"))
+    (search-forward "y_i")
+    (should (equal (get-text-property (1- (point)) 'display) "yᵢ"))))
+
+(ert-deftest codex-test-app-server-graphical-heading-uses-markdown-face ()
+  "Graphical frames use the same heading levels and delimiters as GFM view."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (insert "## A heading\n\n### Another\n")
+    (cl-letf (((symbol-function 'codex--app-server-display-width) (lambda () 100))
+              ((symbol-function 'display-graphic-p) (lambda (&optional _frame) t)))
+      (codex--app-server-fontify-markdown (point-min) (point-max)))
+    (goto-char (point-min))
+    (should (equal (get-text-property (point) 'display) ""))
+    (search-forward "heading")
+    (should (memq 'markdown-header-face-2 (ensure-list (get-text-property (1- (point)) 'face))))
+    (search-forward "Another")
+    (should (memq 'markdown-header-face-3 (ensure-list (get-text-property (1- (point)) 'face))))
+    (should (equal (buffer-string) "## A heading\n\n### Another\n"))))
+
+(ert-deftest codex-test-app-server-transcript-heading-after-paragraph ()
+  "Replaying history preserves headings after the opening paragraph."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'codex--app-server-display-width) (lambda () 80))
+              ((symbol-function 'display-graphic-p) (lambda (&optional _frame) t)))
+      (codex--app-server-render-transcript-agent "Intro.\n\n## A heading\n\nNext."))
+    (goto-char (point-min))
+    (search-forward "## ")
+    (should (equal (get-text-property (match-beginning 0) 'display) ""))
+    (should (memq 'markdown-header-face-2 (ensure-list (get-text-property (point) 'face))))))
+
+(ert-deftest codex-test-app-server-math-table-cells ()
+  "A table row includes rendered scripts and verbatim unknown expressions."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (codex--app-server-render-transcript-agent
+     "| Value | Formula |\n|---|---|\n| \\(\\bar{x}_i\\) | \\(\\unknown{x_i}\\) |")
+    (goto-char (point-min))
+    (forward-line 2)
+    (let ((row (get-text-property (point) 'display)))
+      (should (string-match-p "xᵢ" row))
+      (should (string-match-p (regexp-quote "\\(\\unknown{x_i}\\)") row)))))
+
+(ert-deftest codex-test-app-server-math-annotations-resize ()
+  "An underbrace has three rows when it fits and literal source otherwise."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (let ((source "\\[\n\\underbrace{a}_{\\text{Term}}\n+\n\\underbrace{x+y}_{\\text{Cost}}\n\\]"))
+      (insert source)
+      (codex--app-server-fontify-markdown (point-min) (point-max))
+      (should (equal (buffer-string) source))
+      (let ((shown (get-text-property (point-min) 'display)))
+        (should (equal shown " a   +  x+y\n ┬      └┬┘\nTerm    Cost"))
+        (should-not (text-property-any (point-min) (point-max) 'invisible 'markdown-markup))
+        (codex--app-server-resize-math 11)
+        (should-not (get-text-property (point-min) 'display))
+        (should-not (text-property-not-all (point-min) (point-max) 'face nil))
+        (codex--app-server-resize-math 12)
+        (should (equal (get-text-property (point-min) 'display) shown))))))
+
+(ert-deftest codex-test-app-server-math-protects-source-and-markdown ()
+  "Handle code, currency, unsupported macros, streaming and ordinary emphasis."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (insert "Spend $100 or $200. **Word** and \\(x_i^2\\), $y_2$.\n\n"
+            "`\\(x_i\\)`\n\n```tex\n\\(x_i\\)\n```\n\n"
+            "\\[\\unknown{a_b} + b_c\\]\n\n\\[\\underbrace{ab}")
+    (codex--app-server-fontify-markdown (point-min) (point-max))
+    (goto-char (point-min))
+    (search-forward "$100")
+    (should-not (get-text-property (1- (point)) 'display))
+    (search-forward "Word")
+    (should (memq 'bold (ensure-list (get-text-property (1- (point)) 'face))))
+    (search-forward "x_i")
+    (should (equal (get-text-property (1- (point)) 'display) "xᵢ²"))
+    (search-forward "y_2")
+    (should (equal (get-text-property (1- (point)) 'display) "y₂"))
+    (dotimes (_ 2)
+      (search-forward "x_i")
+      (should-not (get-text-property (1- (point)) 'display)))
+    (search-forward "a_b")
+    (should-not (get-text-property (- (point) 2) 'invisible))
+    (should-not (get-text-property (1- (point)) 'display))
+    (goto-char (point-max))
+    (insert "_{\\text{Test}}\\]")
+    (codex--app-server-fontify-markdown (point-min) (point-max))
+    (should (equal (get-text-property (1- (point)) 'display) " ab\n └┘\nTest"))))
+
+(ert-deftest codex-test-app-server-streaming-math-block ()
+  "Never turn partial underbraces into emphasis or headings between deltas."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
     (setq-local codex--app-server-agent-items (make-hash-table :test 'equal))
-    (setq-local codex--app-server-command-items (make-hash-table :test 'equal))
     (codex--app-server-setup-input-region)
-    (let ((codex-app-server-render-markdown t))
-      (codex--app-server-handle-message
-       '((method . "item/agentMessage/delta")
-         (params (itemId . "m1")
-                 (delta . "\\[\n\\Delta Q_e(t)=Q_a(t\\mid\\text{edit})\n\\]\nInline $x^2$ and \\(y_i\\).\n"))))
-      (codex--app-server-handle-message
-       '((method . "item/completed")
-         (params (item (type . "agentMessage") (id . "m1"))))))
-    ;; Ground truth: codex 0.151.0 TUI screen for the same reply (see
-    ;; ground-truth/codex_gt.py) shows `[', the LaTeX line intact, `]',
-    ;; and `Inline $x^2$ and (y_i).'
-    (let ((visible
-           (let (out (pos (point-min)))
-             (while (< pos (point-max))
-               (let ((next (or (next-single-property-change pos 'invisible)
-                               (point-max))))
-                 (unless (get-text-property pos 'invisible)
-                   (push (buffer-substring-no-properties pos next) out))
-                 (setq pos next)))
-             (apply #'concat (nreverse out)))))
-      (should (string-match-p
-               (regexp-quote
-                "[\n\\Delta Q_e(t)=Q_a(t\\mid\\text{edit})\n]\nInline $x^2$ and (y_i).")
-               visible)))))
+    (let ((source "\\[\n\\underbrace{a}_{\\text{First}}\n-\n\\underbrace{b}_{\\text{Last}}"))
+      (unwind-protect
+          (progn
+            (codex--app-server-render-agent-delta (list '(itemId . "m") (cons 'delta source)))
+            (codex--app-server-render-streaming-markdown "m")
+            (let ((start (marker-position (gethash "m" codex--app-server-agent-items)))
+                  (end (codex--app-server-output-point)))
+              (dolist (prop '(face display invisible))
+                (should-not (text-property-not-all start end prop nil)))
+              (codex--app-server-render-agent-delta '((itemId . "m") (delta . "\n\\]")))
+              (codex--app-server-fontify-completed-message '((id . "m")))
+              (should (string-match-p "First +Last" (get-text-property start 'display)))
+              (should (equal (buffer-substring-no-properties start (codex--app-server-output-point))
+                             (concat source "\n\\]")))))
+        (codex--app-server-cancel-markdown-render)))))
+
+(ert-deftest codex-test-app-server-math-layout ()
+  "Exercise Unicode scripts, alignment, grouping and unknown expressions."
+  (should (equal (codex--math-render "\\Delta Q_e(t)=Q_a(t)" nil) "Δ Qₑ(t)=Qₐ(t)"))
+  (should (equal (codex--math-render "vH + x_{cost} \\leq a^2" nil) "vH + x_{cost} ≤ a²"))
+  (should (equal (codex--math-render "\\frac{1}{2} + \\frac{2}{3}" t)
+                 "1    2\n─ +  ─\n2    3"))
+  (should (equal (codex--math-render "\\sum_{i=1}^{n} i" t) " n\n ∑  i\ni=1"))
+  (should (equal (codex--math-render "\\sqrt{a^2+b^2}" nil) "√(a²+b²)"))
+  (should-not (codex--math-render "\\bad{a_b}" nil))
+  (should-not (codex--math-render "a_{" nil))
+  (should-not (codex--math-render (make-string 1000 ?{) t)))
 
 (ert-deftest codex-test-app-server-markdown-first-line-key-value-is-plain ()
   "A message opening with `Summary: ...' is plain text, as in the CLI,
