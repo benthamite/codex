@@ -2571,6 +2571,47 @@ assertion in `eat--t-cur-left' on the following cursor move."
     (should (string-match-p "Read alpha.txt" (buffer-string)))
     (should-not (string-match-p "beta.txt" (buffer-string)))))
 
+(ert-deftest codex-test-app-server-mixed-exploration ()
+  "List, search and adjacent reads share a single tree."
+  (with-temp-buffer
+    (setq codex--app-server-command-items (make-hash-table :test 'equal))
+    (cl-loop for action in '(((type . "listFiles") (command . "ls"))
+                             ((type . "search") (query . "abc") (path . "a.el"))
+                             ((type . "read") (name . "a.el"))
+                             ((type . "read") (name . "a.el")))
+             for id from 1 do
+             (codex--app-server-render-completed-command
+              (list (cons 'id id) (list 'commandActions action))))
+    (should (equal (buffer-string)
+                   "• Explored\n  └ List ls\n    Search abc in a.el\n    Read a.el"))))
+
+(ert-deftest codex-test-app-server-transcript-keeps-full-results ()
+  "The transcript expands shell output and includes exit codes but no draft."
+  (with-temp-buffer
+    (setq codex--app-server-command-items (make-hash-table :test 'equal))
+    (codex--app-server-setup-input-region)
+    (insert "unsent")
+    (codex--app-server-render-completed-command
+     '((id . "a") (command . "/bin/zsh -lc false")
+       (exitCode . 1) (durationMs . 7) (aggregatedOutput . "")))
+    (codex--app-server-render-completed-command
+     '((id . "b") (command . "cat f")
+       (commandActions . (((type . "read") (name . "f"))))
+       (exitCode . 0) (aggregatedOutput . "hidden contents")))
+    (should (string-match-p (regexp-quote "• Ran false\n  └ (no output)") (buffer-string)))
+    (let (view)
+      (cl-letf (((symbol-function 'view-buffer)
+                 (lambda (b exit)
+                   (should (eq exit #'kill-buffer))
+                   (setq view b))))
+        (codex-app-server-transcript))
+      (unwind-protect
+          (with-current-buffer view
+            (should (string-search "$ false\n✗ (1) • 7ms" (buffer-string)))
+            (should (string-search "$ cat f\nhidden contents\n✓" (buffer-string)))
+            (should-not (string-search "unsent" (buffer-string))))
+        (kill-buffer view)))))
+
 (ert-deftest codex-test-app-server-renders-null-command-output ()
   "A command with JSON null output renders its header without an error."
   (with-temp-buffer
@@ -2602,10 +2643,11 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (codex--app-server-render-ran-command
        `((id . "long") (command . ,cmd) (aggregatedOutput . ,out) (exitCode . 1)))
       (should (= 8 (count-lines (point-min) (point-max))))
-      (should (string-match-p "(exit 1)" (buffer-string)))
+      (should (eq (get-text-property (point-min) 'face) 'error))
+      (should (equal (get-text-property (point-min) 'help-echo) "Exit code 1"))
       (should (equal cmd (gethash '(command . "long") codex--app-server-full-outputs)))
       (should (equal out (gethash "long" codex--app-server-full-outputs)))
-      (should (= 2 (how-many "C-c C-o to expand" (point-min) (point-max))))
+      (should (= 2 (how-many "… \\+\\|C-c C-o to expand" (point-min) (point-max))))
       (dolist (line (split-string (buffer-string) "\n"))
         (should (< (string-width line) (window-body-width)))))))
 
@@ -2638,7 +2680,7 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (should (string-match-p "^  └ 1$" text))
       (should (string-match-p "^    5$" text))
       (should-not (string-match-p "^    50$" text))
-      (should (string-match-p "… \\+95 lines (C-c C-o to expand)" text))
+      (should (string-match-p "\\+95 lines (⌃t to view transcript)" text))
       (should-not (string-match-p "^    100$" text)))))
 
 (ert-deftest codex-test-app-server-input-vector-includes-images ()
@@ -5028,7 +5070,7 @@ The value is a cons of the method and its params."
                        (aggregatedOutput . ,output))))))
     (should (string-match-p "^50$" (gethash "c9" codex--app-server-full-outputs)))
     (goto-char (point-min))
-    (search-forward "… +")
+    (search-forward "+47 lines")
     (should (equal (get-text-property (1- (point)) 'codex-output-id) "c9"))
     (cl-letf (((symbol-function 'display-buffer) #'ignore))
       (codex-app-server-expand-output))

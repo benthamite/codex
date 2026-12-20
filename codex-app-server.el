@@ -288,6 +288,9 @@ Used to name a background terminal when rendering stdin sent to it, since
 (defvar-local codex--app-server-full-outputs nil
   "Hash table mapping item ids to full (unfolded) command output.")
 
+(defvar-local codex--app-server-command-blocks nil
+  "Command previews in reverse order as (START END ITEM) marker records.")
+
 (defvar-local codex--app-server-explore-files nil
   "File names listed in the currently open `Explored' block.")
 
@@ -556,6 +559,7 @@ arguments."
       (setq-local codex--app-server-plan-end nil)
       (setq-local codex--app-server-queue-start nil)
       (setq-local codex--app-server-queue-end nil)
+      (setq-local codex--app-server-command-blocks nil)
       (setq-local codex--app-server-explore-files nil)
       (setq-local codex--app-server-explore-start nil)
       (setq-local codex--app-server-explore-end nil)
@@ -2645,6 +2649,41 @@ than appends."
              (message "Copied last Codex message"))
     (message "No Codex message to copy")))
 
+(defun codex-app-server-transcript ()
+  "View this session with full command details, leaving the draft untouched."
+  (interactive)
+  (let ((source (current-buffer))
+        (end (codex--app-server-output-point))
+        (blocks (reverse codex--app-server-command-blocks))
+        (start (point-min))
+        (buffer (generate-new-buffer "*Codex transcript*")))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (insert "/ T R A N S C R I P T /\n")
+        (dolist (block blocks)
+          (pcase-let ((`(,from ,to ,item) block))
+            (when (and (eq source (marker-buffer from))
+                       (<= start from to end))
+              (insert-buffer-substring source start from)
+              (codex--app-server-transcript-command item)
+              (setq start to))))
+        (insert-buffer-substring source start end))
+      (local-set-key (kbd "<f3>") #'isearch-forward)
+      (goto-char (point-max)))
+    (view-buffer buffer #'kill-buffer)))
+
+(defun codex--app-server-transcript-command (item)
+  "Insert the original command, full result and completion details for ITEM."
+  (let ((exit (alist-get 'exitCode item))
+        (duration (alist-get 'durationMs item))
+        (output (codex--app-server-string-or-empty (alist-get 'aggregatedOutput item))))
+    (insert "$ " (codex--app-server-command-display item) "\n" output)
+    (unless (bolp) (insert "\n"))
+    (insert (cond ((not (integerp exit)) (or (alist-get 'status item) ""))
+                  ((zerop exit) "✓")
+                  (t (format "✗ (%d)" exit)))
+            (if (numberp duration) (format " • %dms" duration) "") "\n")))
+
 (defun codex-app-server-expand-output ()
   "Show the full output of the folded Codex command block at point."
   (interactive)
@@ -3606,10 +3645,50 @@ rendering it the result of a review would not appear in the buffer."
   "Render a completed command ITEM as a collapsed block like the Codex CLI."
   (unless (gethash (alist-get 'id item) codex--app-server-command-items)
     (puthash (alist-get 'id item) t codex--app-server-command-items)
-    (let ((reads (codex--app-server-command-reads item)))
-      (if reads
-          (codex--app-server-render-explored reads)
-        (codex--app-server-render-ran-command item)))))
+    (let* ((actions (codex--app-server-exploration item))
+           (extend (and actions (codex--app-server-explore-active-p))))
+      (unless extend (codex--app-server-ensure-section-break))
+      (let ((start (copy-marker (codex--app-server-output-point))))
+        (if actions
+            (dolist (action actions)
+              (codex--app-server-show-action action (alist-get 'exitCode item)))
+          (codex--app-server-render-ran-command item))
+        (push (list start (copy-marker (codex--app-server-output-point)) item)
+              codex--app-server-command-blocks)))))
+
+(defun codex--app-server-exploration (item)
+  "Return the actions in ITEM if all describe file exploration."
+  (let ((actions (append (alist-get 'commandActions item) nil)))
+    (when (cl-every
+           (lambda (action)
+             (pcase (alist-get 'type action)
+               ("read" (or (alist-get 'name action) (alist-get 'path action)))
+               ("search" (or (alist-get 'query action) (alist-get 'command action)))
+               ("listFiles" (or (alist-get 'path action) (alist-get 'command action)))))
+           actions)
+      actions)))
+
+(defun codex--app-server-show-action (action exit)
+  "Append exploration ACTION to the current group with exit code EXIT."
+  (let* ((path (alist-get 'path action))
+         (cmd (alist-get 'command action))
+         (suffix (if (and (integerp exit) (/= exit 0))
+                     (format " (exit %d)" exit) "")))
+    (if (equal (alist-get 'type action) "read")
+        (codex--app-server-render-explored
+         (list (concat (or (alist-get 'name action) path) suffix)))
+      (codex--app-server-open-explore)
+      (setq codex--app-server-explore-files nil)
+      (codex--app-server-insert
+       (concat (if (equal (alist-get 'type action) "search")
+                   (if-let* ((query (alist-get 'query action)))
+                       (concat "Search " query (when path (concat " in " path)))
+                     (concat "Search " cmd))
+                 (concat "List " (or path cmd)))
+               suffix)
+       'codex-app-server-command-face)
+      (setq codex--app-server-explore-end
+            (copy-marker (codex--app-server-output-point))))))
 
 (defun codex--app-server-render-terminal-interaction (params)
   "Render stdin sent to a background terminal, from PARAMS.
@@ -3656,8 +3735,10 @@ item that started it."
   "Render file reads NAMES as an `Explored' block, aggregating reads.
 Consecutive read commands extend a single `• Explored' block, matching
 the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
-  (if (codex--app-server-explore-active-p)
-      (codex--app-server-extend-explore names)
+  (if (and (codex--app-server-explore-active-p) codex--app-server-explore-files)
+      (codex--app-server-extend-explore
+       (seq-remove (lambda (name) (member name codex--app-server-explore-files))
+                   (delete-dups (copy-sequence names))))
     (codex--app-server-begin-explore names)))
 
 (defun codex--app-server-explore-active-p ()
@@ -3667,11 +3748,17 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
        (= (marker-position codex--app-server-explore-end)
           (codex--app-server-output-point))))
 
+(defun codex--app-server-open-explore ()
+  "Start an exploration line, grouping adjacent actions."
+  (if (codex--app-server-explore-active-p)
+      (codex--app-server-insert "\n    " 'codex-app-server-command-face)
+    (codex--app-server-ensure-section-break)
+    (codex--app-server-insert (concat codex--app-server-bullet "Explored\n  └ ")
+                              'codex-app-server-command-face)))
+
 (defun codex--app-server-begin-explore (names)
-  "Start a new `• Explored' block listing read file NAMES."
-  (codex--app-server-ensure-section-break)
-  (codex--app-server-insert (concat codex--app-server-bullet "Explored\n")
-                            'codex-app-server-command-face)
+  "Start a new read line listing file NAMES."
+  (codex--app-server-open-explore)
   (setq codex--app-server-explore-files names)
   (setq codex--app-server-explore-start
         (copy-marker (codex--app-server-output-point) nil))
@@ -3697,8 +3784,8 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
           (set-marker codex--app-server-explore-end (point)))))))
 
 (defun codex--app-server-explore-body (names)
-  "Return the `  └ Read NAME, NAME' tree line for explored NAMES."
-  (concat "  └ Read " (string-join names ", ")))
+  "Return the `Read NAME, NAME' tree line for explored NAMES."
+  (concat "Read " (string-join names ", ")))
 
 (defun codex--app-server-render-ran-command (item)
   "Render a non-read command ITEM as a `• Ran' block with folded output."
@@ -3710,17 +3797,22 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
          (output (string-trim-right
                   (codex--app-server-string-or-empty
                    (alist-get 'aggregatedOutput item)))))
-    (codex--app-server-insert-preview
-     (concat (if failed "✗ Ran " "• Ran ") command)
-     3 (cons 'command id) command 'codex-app-server-status-face
-     (when failed (format " (exit %s)" exit)))
-    (unless (string-empty-p output)
+    (let ((start (codex--app-server-output-point)))
       (codex--app-server-insert-preview
-       (concat "  └ " output) codex-app-server-max-command-output-lines
-       id output 'codex-app-server-status-face))))
+       (concat "• Ran " command) 3 (cons 'command id) command
+       'codex-app-server-command-face)
+      (let ((inhibit-read-only t))
+        (put-text-property start (1+ start) 'face (if failed 'error 'success))
+        (when (integerp exit)
+          (put-text-property start (codex--app-server-output-point)
+                             'help-echo (format "Exit code %d" exit)))))
+    (codex--app-server-insert-preview
+     (concat "  └ " (if (string-empty-p output) "(no output)" output))
+     codex-app-server-max-command-output-lines id output
+     'codex-app-server-status-face)))
 
-(defun codex--app-server-insert-preview (text limit id full face &optional suffix)
-  "Show TEXT in LIMIT rows with FACE and an optional visible SUFFIX.
+(defun codex--app-server-insert-preview (text limit id full face)
+  "Show TEXT in LIMIT rows with FACE.
 Keep FULL under ID for expansion when the preview is folded."
   (let* ((start (codex--app-server-output-point))
          ;; Reserve the continuation column so Emacs does not wrap a
@@ -3734,9 +3826,14 @@ Keep FULL under ID for expansion when the preview is folded."
     (codex--app-server-insert
      (concat (string-join rows (concat "\n" indent))
              (when (> hidden 0)
-               (format "\n%s… +%d %s (C-c C-o to expand)"
-                       indent hidden (if (= hidden 1) "line" "lines")))
-             suffix "\n")
+               (format "\n%s%s+%d %s%s" indent (if command "… " "") hidden
+                       (if (= hidden 1) "line" "lines")
+                       (cond (command "")
+                             ((and codex--app-server-command-items
+                                   (gethash id codex--app-server-command-items))
+                              " (⌃t to view transcript)")
+                             (t " (C-c C-o to expand)"))))
+             "\n")
      face)
     (when (> hidden 0)
       (unless codex--app-server-full-outputs
@@ -3779,19 +3876,6 @@ and count remaining logical lines, including a partly shown one."
 Optional string fields can decode as nil; any non-string value is
 treated as absent."
   (if (stringp value) value ""))
-
-(defun codex--app-server-command-reads (item)
-  "Return read-action file names for ITEM when it only reads files, else nil.
-The Codex CLI summarizes pure file reads under an `Explored' block
-without dumping the file contents."
-  (let ((actions (append (alist-get 'commandActions item) nil)))
-    (when (and actions
-               (cl-every (lambda (action)
-                           (equal (alist-get 'type action) "read"))
-                         actions))
-      (mapcar (lambda (action)
-                (or (alist-get 'name action) (alist-get 'path action)))
-              actions))))
 
 (defun codex--app-server-indent-output (lines)
   "Indent LINES with the CLI tree connector on the first line."
@@ -4317,12 +4401,22 @@ event."
 
 (defun codex--app-server-command-display (item)
   "Return the command line to display for command ITEM."
-  (codex--app-server-strip-shell-wrapper (or (alist-get 'command item) "")))
+  (let ((actions (alist-get 'commandActions item)))
+    (or (and (= (length actions) 1)
+             (alist-get 'command (elt actions 0)))
+        (codex--app-server-strip-shell-wrapper (or (alist-get 'command item) "")))))
 
 (defun codex--app-server-strip-shell-wrapper (command)
-  "Strip a `/bin/sh -lc \"...\"' wrapper from COMMAND when present."
-  (if (string-match "\\`/[^ ]*sh -lc [\"']\\(\\(?:.\\|\n\\)*\\)[\"']\\'" command)
-      (match-string 1 command)
+  "Extract the shell script from COMMAND as quoted by the app server."
+  (if (string-match "\\`/[^ ]*sh -lc " command)
+      (let ((script (substring command (match-end 0))))
+        (cond
+         ((and (string-prefix-p "'" script) (string-suffix-p "'" script))
+          (if (> (length script) 1) (substring script 1 -1) script))
+         ((and (> (length script) 1) (string-prefix-p "\"" script) (string-suffix-p "\"" script))
+          (replace-regexp-in-string "\\\\\\([\"\\\\$]\\)" "\\1"
+                                    (substring script 1 -1)))
+         (t script)))
     command))
 
 (defun codex--app-server-fold-output (output)

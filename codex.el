@@ -732,6 +732,7 @@ SWITCHES is an optional list of command-line arguments."
     (define-key map (kbd "TAB") #'codex--terminal-send-tab)
     (define-key map [tab] #'codex--terminal-send-tab)
     (when (eq backend 'app-server)
+      (define-key map (kbd "C-t") #'codex-app-server-transcript)
       (define-key map (kbd "@") #'codex-app-server-insert-file-reference)
       (define-key map (kbd "$") #'codex-app-server-insert-mention)
       (define-key map (kbd "C-v") #'codex-app-server-paste-image)
