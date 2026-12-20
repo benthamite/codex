@@ -2265,6 +2265,20 @@ assertion in `eat--t-cur-left' on the following cursor move."
     (should (equal (codex--app-server-fit-status label 21)
                    "  Model · /project/\n  results"))))
 
+(ert-deftest codex-test-app-server-bounds-title-before-wrapping ()
+  "The preview limit applies to full resumed and renamed titles in both states."
+  (with-temp-buffer
+    (let ((codex--app-server-thread-title (concat "A\n  " (make-string 150 ?x)))
+          (width 250))
+      (cl-letf (((symbol-function 'codex--app-server-display-width) (lambda () width)))
+        (dolist (empty '(nil t))
+          (let ((codex--app-server-footer-empty empty))
+            (should (string-suffix-p (concat " · A " (make-string 57 ?x) "…")
+                                     (codex--app-server-composer-status-line)))))
+        (should (= (length codex--app-server-thread-title) 154))
+        (should (equal (codex--app-server-fit-status "  Model · ~/project · Title" 19)
+                       "  Model · ~/project\n  · Title"))))))
+
 (ert-deftest codex-test-app-server-native-shortcuts-and-title ()
   "The title and hints track completed turns, the draft and shortcut state."
   (with-temp-buffer

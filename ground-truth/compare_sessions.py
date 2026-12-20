@@ -24,6 +24,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPT = "Compare the output"
+LONG_PROMPT = "Compare the output with a longer first message to check the title cutoff"
 END = "End of comparison."
 FOLLOW_UP = "Second visible reply."
 ROWS = 96
@@ -75,6 +76,7 @@ a | b
              + "Longer text " * 12 + " | Details |\n| Other | "
              + "0123456789" * 15 + " | --- |"),
     "no-delta": ([], "Plain answer.\nNext line."),
+    "long-title": ([], "Short reply."),
     "follow-up": ([], "## Top\n\nA [link](https://example.org) and **bold**."),
 }
 
@@ -207,6 +209,8 @@ def screen(file, draft):
         start = next(i for i, line in enumerate(rows) if line.startswith("  >_ OpenAI Codex"))
         cursor = rows.index("› draft?▮" if draft else "› ▮Ask Codex to do anything")
         end = cursor + 3 if draft else rows.index("  ← for agents · ? for shortcuts", cursor) + 1
+        if draft and end < len(rows) and rows[end].startswith("  "):
+            end += 1
     except (StopIteration, ValueError) as exc:
         raise ValueError(f"Missing banner, cursor or hints in {file.name}\n" +
                          "\n".join(rows)) from exc
@@ -240,7 +244,8 @@ trust_level="trusted"
     cols = args.cols + int(native)
     env = dict(HOME=str(root), CODEX_HOME=str(home), TERM="xterm-256color",
                PATH=os.environ["PATH"], LANG="en_US.UTF-8", TEST_CODEX=args.codex,
-               TEST_PROMPT=PROMPT, TEST_COLS=str(cols), TEST_ROWS=str(ROWS))
+               TEST_PROMPT=LONG_PROMPT if server.case == "long-title" else PROMPT,
+               TEST_COLS=str(cols), TEST_ROWS=str(ROWS))
     emacs = [args.emacs, "-Q", "--eval",
              "(setq load-prefer-newer t native-comp-jit-compilation nil)"]
     for package in ["codex", "transient/lisp", "inheritenv", "llama", "cond-let",
@@ -248,7 +253,7 @@ trust_level="trusted"
         directory = ROOT if package == "codex" else args.sources / package
         emacs.extend(["-L", str(directory)])
     argv = ([emacs[0], "-nw", *emacs[1:], "--eval", START] if native else
-            [args.codex, "--no-alt-screen", PROMPT])
+            [args.codex, "--no-alt-screen", env["TEST_PROMPT"]])
     files = [home / "idle", home / "draft"]
     if server.case == "follow-up":
         files.append(home / "second")

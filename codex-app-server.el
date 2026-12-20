@@ -1283,7 +1283,11 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
          (tier (codex--app-server-config-string "service_tier"))
          (directory (directory-file-name
                      (codex--app-server-header-directory-label metadata)))
-         (title (or codex--app-server-thread-title ""))
+         ;; Truncate before laying out either footer row.  A resumed thread
+         ;; can supply the entire first message as its preview.
+         (title (truncate-string-to-width
+                 (string-join (split-string (or codex--app-server-thread-title "")) " ")
+                 60 nil nil "…"))
          (settings (concat model
                            (when effort (concat " " effort))
                            (unless (member tier '(nil "default")) (concat " " tier))
@@ -1291,8 +1295,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
                              " · Plan")))
          (label (concat "  " (propertize settings 'face 'codex-app-server-model-face)
                         " · " (propertize directory 'face 'codex-app-server-directory-face)
-                        (unless (string-blank-p title)
-                          (concat " · " (string-join (split-string title) " "))))))
+                        (unless (string-empty-p title) (concat " · " title)))))
     (codex--app-server-fit-status label (codex--app-server-display-width))))
 
 (defun codex--app-server-fit-status (label width)
@@ -1302,7 +1305,8 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
     (truncate-string-to-width label width nil nil "…"))
    (t
     (let* ((head (truncate-string-to-width label width))
-           (cut (or (and (string-match ".*[/ ]" head)
+           (cut (or (and (eq (aref label (length head)) ?\s) (length head))
+                    (and (string-match ".*[/ ]" head)
                          (> (match-end 0) 2) (match-end 0))
                     (length head))))
       (concat (string-trim-right (substring label 0 cut)) "\n  "
@@ -3076,9 +3080,7 @@ than appends."
                (format-time-string "%H:%M" (seconds-to-time end))))
       (codex--app-server-ensure-section-break)
       (when (string-blank-p (or codex--app-server-thread-title ""))
-        (when-let* ((prompt (car (last codex--app-server-input-history))))
-          (setq codex--app-server-thread-title
-                (truncate-string-to-width prompt 120 nil nil "…")))))))
+        (setq codex--app-server-thread-title (car (last codex--app-server-input-history)))))))
 
 (defun codex--app-server-thread-status-changed (params)
   "Handle a `thread/status/changed' notification with PARAMS.
