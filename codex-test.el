@@ -5722,6 +5722,80 @@ pluses belong to the file and are not unified-diff markers."
   (should (equal (codex--app-server-align-cell "42" 5 "---:") "    42 "))
   (should (equal (codex--app-server-align-cell "42" 6 ":--:") "   42   ")))
 
+(ert-deftest codex-test-app-server-reflow-table-and-list ()
+  "Resizing reuses parsed Markdown and leaves the source and draft untouched."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (codex--app-server-setup-input-region)
+    (insert "draft")
+    (let ((width 141))
+      (cl-letf (((symbol-function 'codex--app-server-display-width) (lambda () width)))
+        (codex--app-server-render-transcript-agent
+         (concat "- **The first example** is long enough to need two lines in a "
+                 "smaller window but fits on one wide line.\n- The next item.\n\n"
+                 "| Which group handles the task? | What alternative would be displaced? "
+                 "| Would the result apply to the whole team? |\n|---|---|---|\n"
+                 "| An engineer who would otherwise have time for a separate project "
+                 "| New work | Yes, approximately |\n"
+                 "| A colleague who would otherwise spend the time on another team "
+                 "| Existing work | Generally much less |\n"
+                 "| An organisation paying for this work | Maintenance | Potentially much more |"))
+        (goto-char (point-max))
+        (let* ((source (buffer-string))
+               (cursor (point))
+               (second (save-excursion (goto-char (point-min)) (forward-line 1) (point)))
+               (header (save-excursion (goto-char second) (forward-line 2) (point)))
+               (rule (save-excursion (goto-char header) (forward-line 1) (point)))
+               (initial (get-text-property header 'display)))
+          (should (equal (get-text-property (- second 3) 'wrap-prefix) "    "))
+          (should (equal (get-text-property second 'display) "•"))
+          (codex--app-server-resize-blocks 78)
+          (should (equal (get-text-property second 'display) "\n•"))
+          (should (equal (mapcar #'length (split-string (get-text-property rule 'display)))
+                         '(18 27 29)))
+          (codex--app-server-resize-blocks 38)
+          (should (string-prefix-p " Which group handles the task?\n  An engineer"
+                                   (get-text-property header 'display)))
+          (codex--app-server-resize-blocks 139)
+          (should (equal initial (get-text-property header 'display)))
+          (should-not (get-text-property (codex--app-server-output-point) 'display))
+          (should (equal (get-text-property second 'display) "•"))
+          (should (equal source (buffer-string)))
+          (should (= cursor (point))))))))
+
+(ert-deftest codex-test-app-server-wrap-word-at-window-edge ()
+  "The word fits on the first line even if the following space does not."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (let ((source "- **One** two three\n\nOne two three"))
+      (insert source)
+      (codex--app-server-fontify-markdown (point-min) (point-max))
+      (goto-char (point-min))
+      (search-forward "two")
+      (codex--app-server-resize-blocks 9)
+      (should (equal (get-text-property (point) 'display) "\n  "))
+      (codex--app-server-resize-blocks 7)
+      (should-not (get-text-property (point) 'display))
+      (search-forward "two")
+      (should (equal (get-text-property (point) 'display) "\n"))
+      (codex--app-server-resize-blocks 80)
+      (should-not (get-text-property (point) 'display))
+      (should (equal (buffer-string) source)))))
+
+(ert-deftest codex-test-app-server-narrow-table-records ()
+  "When even minimum columns do not fit, display aligned labels if possible."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (insert "| N | Unit | Item | Reply | Total | Owed |\n|---|---|---|---|---|---|\n"
+            "| 1 | hundred | yellow | ready | 42 | zero |\n"
+            "| 2 | thousand | green | done | 23 | none |")
+    (codex--app-server-fontify-markdown (point-min) (point-max))
+    (codex--app-server-resize-blocks 38)
+    (let ((text (get-text-property (point-min) 'display)))
+      (should (string-prefix-p " N      1\n Unit   hundred\n Item   yellow" text))
+      (should (string-match-p (make-string 38 ?─) text))
+      (should (string-suffix-p " Owed   none" text)))))
+
 (ert-deftest codex-test-app-server-list-link-and-code-display ()
   "List spacing, link targets and rules match the CLI outside code fences."
   (skip-unless (require 'markdown-mode nil t))

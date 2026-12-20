@@ -102,6 +102,16 @@ Inline \(a_1 + x^2 = c^3\). Normal *emphasis* and **bold**.
 \[\frac{1}{2} + \frac{2}{3}\]
 
 `\(x_i\)` and $100 or $200."""),
+    "reflow": ([], """## A comparison
+
+- **The first example** is long enough to take two lines on a smaller terminal and one on a wide one.
+- The other example should start after a gap only when the first item wraps.
+
+| Which group handles the task? | What alternative would be displaced? | Would the result apply to the whole team? |
+|---|---|---|
+| An engineer who would otherwise have time for a separate project | New work | Yes, approximately |
+| A colleague who would otherwise spend the time on another team | Existing work | Generally much less |
+| An organisation paying for this work | Maintenance | Potentially much more |"""),
     "no-delta": ([], "Plain answer.\nNext line."),
     "long-title": ([], "Short reply."),
     "follow-up": ([], "## Top\n\nA [link](https://example.org) and **bold**."),

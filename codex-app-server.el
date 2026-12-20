@@ -1246,7 +1246,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
     (codex--app-server-refresh-footer)))
 
 (defun codex--app-server-resize-footer (window)
-  "Redraw both rules when WINDOW gains or loses text columns."
+  "Reflow Markdown and redraw the composer when WINDOW changes width."
   (with-current-buffer (window-buffer window)
     (when (and (codex--app-server-input-active-p)
                (not (equal codex--app-server-footer-width
@@ -1259,7 +1259,9 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
             (with-silent-modifications
               (put-text-property (point) (line-end-position)
                                  'display (codex--app-server-composer-rule))))))
-      (codex--app-server-resize-math (- (codex--app-server-display-width) 2))
+      (let ((width (- (codex--app-server-display-width) 2)))
+        (codex--app-server-resize-math width)
+        (codex--app-server-resize-blocks width))
       (codex--app-server-refresh-footer))))
 
 (defun codex--app-server-refresh-footer ()
@@ -4718,7 +4720,8 @@ Uses `gfm-mode' when available, falling back to a built-in highlighter."
     ;; The last streaming pass may have ended inside a block or link.
     (with-silent-modifications
       (remove-list-of-text-properties
-       start end '(display invisible composition keymap mouse-face help-echo face codex-math))
+       start end '(display invisible composition keymap mouse-face help-echo face codex-math codex-block))
+      (put-text-property start end 'wrap-prefix (get-text-property start 'line-prefix))
       (codex--app-server-transplant-markdown rendered start))))
 
 (defun codex--app-server-markdown-rendered-string (text)
@@ -4852,7 +4855,7 @@ as emphasis, or standalone minus signs as heading underlines."
   (goto-char (point-min))
   (codex--app-server-layout-links)
   (goto-char (point-min))
-  (let (indents previous)
+  (let (indents previous last-width)
     (while (not (eobp))
       (cond
        ((markdown-code-block-at-point-p)
@@ -4879,21 +4882,72 @@ as emphasis, or standalone minus signs as heading underlines."
         (let* ((indent (length (match-string 1)))
                (marker (match-string-no-properties 2))
                (end (match-end 2))
-               (gap (and previous (or (null indents) (< indent (car indents))))))
+               (body (match-end 0))
+               (sibling (and indents (= indent (car indents))))
+               (gap (and previous (or (null indents) (< indent (car indents)))))
+               (glyph (if (= (length marker) 1) "•" marker)))
           (while (and indents (<= indent (car indents))) (pop indents))
-          (put-text-property
-           (point) end 'codex-display
-           (concat (when gap "\n")
-                   (make-string (* 4 (length indents)) ?\s)
-                   (propertize (if (= (length marker) 1) "•" marker)
-                               'face 'codex-app-server-list-face)))
+          (let* ((bullet (concat (make-string (* 4 (length indents)) ?\s)
+                                 (propertize glyph 'face 'codex-app-server-list-face)))
+                 (prefix (1+ (length bullet))))
+            (put-text-property (point) end 'codex-display
+                               (if (or gap (and sibling (> last-width width)))
+                                   (concat "\n" bullet)
+                                 bullet))
+            (when sibling
+              (put-text-property (point) (1+ (point)) 'codex-block
+                                 (list 'item (- end (point)) last-width bullet)))
+            (put-text-property (point) (line-end-position) 'wrap-prefix
+                               (make-string (+ 2 prefix) ?\s))
+            (setq last-width
+                  (+ prefix (string-width
+                             (codex--app-server-visible-cell body (line-end-position)))))
+            (codex--app-server-mark-wraps body prefix width))
           (push indent indents)))
        (t
         (setq indents nil)
+        (codex--app-server-mark-wraps (point) 0 width)
         (when (looking-at " *\\(?:---+\\|\\*\\*\\*+\\|___+\\) *$")
           (put-text-property (point) (line-end-position) 'codex-display "———"))))
       (setq previous (not (looking-at-p "[ \t]*$")))
       (forward-line 1))))
+
+(defun codex--app-server-mark-wraps (start prefix width)
+  "Measure words starting at START, after PREFIX columns, for WIDTH.
+Save the widths and source positions of the spaces between words so
+resizing does not require parsing inline formatting again."
+  (let ((end (line-end-position)) (word start) words)
+    (save-excursion
+      (goto-char start)
+      (while (search-forward " " end t)
+        (let ((space (1- (point))))
+          (unless (or (get-text-property space 'codex-display)
+                      (get-text-property space 'invisible))
+            (push (cons (- space start)
+                        (string-width (codex--app-server-visible-cell word space)))
+                  words)
+            (setq word (point))))))
+    (when words
+      (setq words (nreverse words))
+      (put-text-property start (1+ start) 'codex-block (list 'wrap prefix words))
+      (codex--app-server-edge-breaks start prefix words width 'codex-display))))
+
+(defun codex--app-server-edge-breaks (start prefix words width prop)
+  "Use PROP for spaces after WORDS that exactly reach WIDTH.
+Offsets are relative to START.  PREFIX is the list indentation.
+Emacs normally moves a fitting word to the next line when the space
+following it would cross the edge.  The CLI keeps the word in place."
+  (let ((available (max 1 (- width prefix))) (col 0))
+    (pcase-dolist (`(,offset . ,size) words)
+      (let ((pos (+ start offset)))
+        (setq col (if (> (+ col size) available) size (+ col size)))
+        (cond ((= col available)
+               (put-text-property pos (1+ pos) prop (concat "\n" (make-string prefix ?\s)))
+               (setq col 0))
+              (t
+               (when (get-text-property pos prop)
+                 (remove-text-properties pos (1+ pos) (list prop nil)))
+               (cl-incf col)))))))
 
 (defun codex--app-server-layout-links ()
   "Show link destinations beside labels, keeping the original mouse action."
@@ -4967,46 +5021,170 @@ Return nil without moving if the following line is not a separator."
         (setq start next)))
     (string-trim (apply #'concat (nreverse parts)))))
 
-(defun codex--app-server-display-table (rows spec width)
-  "Format ROWS using column alignment SPEC and available WIDTH."
-  (let* ((widths (codex--app-server-table-widths rows (length spec) width))
-         (heavy (codex--app-server-table-rule widths ?━))
-         (light (codex--app-server-table-rule widths ?─))
-         (first t))
-    (codex--app-server-display-row
-     (propertize (codex--app-server-table-row (car rows) widths spec) 'face 'bold))
-    (forward-line 1)
-    (codex--app-server-display-row heavy)
-    (dolist (row (cdr rows))
-      (forward-line 1)
-      (codex--app-server-display-row
-       (concat (unless first (concat light "\n"))
-               (codex--app-server-table-row row widths spec)))
-      (setq first nil))))
+(defun codex--app-server-display-table (rows spec width &optional live)
+  "Format ROWS using alignment SPEC within WIDTH, in scratch or LIVE output."
+  (let* ((count (length spec))
+         (metrics (codex--app-server-table-metrics rows count))
+         (widths (codex--app-server-table-widths rows count width metrics))
+         (prop (if live 'display 'codex-display))
+         (end (save-excursion (forward-line (length rows)) (line-end-position))))
+    (remove-list-of-text-properties (point) end (list prop 'invisible))
+    (unless live
+      ;; Save parsed cells, since once displayed a row hides its inline markup.
+      (put-text-property (point) (1+ (point)) 'codex-block (list 'table rows spec)))
+    (cond
+     ((and (cdr rows)
+           (or (null widths)
+               (codex--app-server-table-records-p (cdr rows) widths metrics)))
+      (put-text-property (point) end prop
+                         (codex--app-server-table-records rows metrics width)))
+     (widths
+      (let ((light (codex--app-server-table-rule widths ?─))
+            (first t))
+        (put-text-property
+         (point) (line-end-position) prop
+         (propertize (codex--app-server-table-row (car rows) widths spec) 'face 'bold))
+        (forward-line 1)
+        (put-text-property (point) (line-end-position) prop
+                           (codex--app-server-table-rule widths ?━))
+        (dolist (row (cdr rows))
+          (forward-line 1)
+          (put-text-property (point) (line-end-position) prop
+                             (concat (unless first (concat light "\n"))
+                                     (codex--app-server-table-row row widths spec)))
+          (setq first nil)))))))
 
-(defun codex--app-server-display-row (text)
-  "Display TEXT over the current row without changing the source."
-  (remove-list-of-text-properties (point) (line-end-position) '(invisible))
-  (put-text-property (point) (line-end-position) 'codex-display text))
+(defun codex--app-server-resize-blocks (width)
+  "Reflow tables and list spacing at WIDTH without re-fontifying messages."
+  (save-excursion
+    (with-silent-modifications
+      (save-restriction
+        ;; A streaming table can end immediately before the composer rule.
+        (narrow-to-region (point-min) (codex--app-server-output-point))
+        (goto-char (point-min))
+        (let (pos)
+          (while (setq pos (text-property-not-all (point) (point-max) 'codex-block nil))
+            (goto-char pos)
+            (pcase (get-text-property pos 'codex-block)
+              (`(table ,rows ,spec)
+               (codex--app-server-display-table rows spec width t))
+              (`(wrap ,prefix ,words)
+               (codex--app-server-edge-breaks pos prefix words width 'display))
+              (`(item ,size ,previous ,bullet)
+               (put-text-property pos (+ pos size) 'display
+                                  (if (> previous width) (concat "\n" bullet) bullet))))
+            (goto-char (1+ pos))))))))
 
-(defun codex--app-server-table-widths (rows count width)
-  "Fit COUNT columns of ROWS to WIDTH with padding and two-column gutters."
-  (let ((sizes (make-vector count 3))
-        (budget (max (* 3 count) (- width (* 4 count) -2))))
-    (dolist (row rows)
-      (cl-loop for cell in row for i below count do
-               (aset sizes i (max (aref sizes i) (string-width cell)))))
-    (let ((remaining count) (sorted (sort (append sizes nil) #'<)))
-      (while (and sorted (<= (car sorted) (/ budget remaining)))
-        (cl-decf remaining)
-        (cl-decf budget (pop sorted)))
-      (mapcar (lambda (size)
-                (if (and (> remaining 0) (>= size (car sorted)))
-                    (prog1 (/ budget remaining)
-                      (cl-decf budget (/ budget remaining))
-                      (cl-decf remaining))
-                  size))
-              sizes))))
+(defun codex--app-server-table-metrics (rows count)
+  "Return kind, preferred minimum and natural width for COUNT columns of ROWS.
+Use the Codex CLI 0.179 table categories.  Short labels resist wrapping
+while long tokens and prose can give up more space."
+  (cl-loop
+   for i below count
+   for header = (or (nth i (car rows)) "")
+   for cells = (delq nil (mapcar (lambda (row) (nth i row)) (cdr rows)))
+   for body = (seq-remove #'string-blank-p cells)
+   for tokens = (mapcar #'string-width (mapcan #'split-string body))
+   for words = (length tokens)
+   for longest = (apply #'max 0 tokens)
+   for natural = (apply #'max 3 (string-width header) (mapcar #'string-width cells))
+   for kind = (cond ((and (> words 0)
+                          (>= (* 2 (seq-count (lambda (n) (>= n 20)) tokens)) words))
+                     'token)
+                    ((if body
+                         (or (>= words (* 4 (length body)))
+                             (>= (apply #'+ (mapcar #'string-width body))
+                                 (* 28 (length body))))
+                       (or (>= (length (split-string header)) 4)
+                           (>= (string-width header) 28)))
+                     'prose)
+                    (t 'compact))
+   for preferred = (if (eq kind 'compact)
+                       (apply #'max 3 (min 16 longest)
+                              (mapcar #'string-width (split-string header)))
+                     16)
+   collect (list kind (min preferred natural) natural)))
+
+(defun codex--app-server-table-widths (rows count width &optional metrics)
+  "Fit COUNT columns of ROWS within WIDTH, reusing METRICS if available.
+Reserve padding, gutters and three characters per column.  Distribute
+space up to preferred minima first, then up to natural widths."
+  (let ((free (- (+ width 2) (* count 7)))
+        (sizes (make-vector count 3))
+        (columns (or metrics (codex--app-server-table-metrics rows count))))
+    (when (>= free 0)
+      (dolist (target '(1 2))
+        (dolist (kind '(compact prose token))
+          (when (> free 0)
+            (let ((needs (cl-loop for col in columns for i from 0
+                                  when (eq (car col) kind)
+                                  collect (cons i (- (nth target col) (aref sizes i))))))
+              (setq free (codex--app-server-share-columns sizes needs free))))))
+      (append sizes nil))))
+
+(defun codex--app-server-share-columns (sizes needs free)
+  "Share FREE columns across NEEDS, updating SIZES and returning the surplus.
+Each entry of NEEDS is an index and the space that column can use."
+  (let ((remaining (length needs)))
+    (setq needs (sort needs (lambda (a b) (< (cdr a) (cdr b)))))
+    (while (and needs (<= (cdar needs) (/ free remaining)))
+      (pcase-let ((`(,i . ,amount) (pop needs)))
+        (cl-incf (aref sizes i) amount)
+        (cl-decf free amount)
+        (cl-decf remaining)))
+    ;; The rightmost columns get any odd characters.
+    (dolist (need (sort needs (lambda (a b) (< (car a) (car b)))))
+      (let ((amount (/ free remaining)))
+        (cl-incf (aref sizes (car need)) amount)
+        (cl-decf free amount)
+        (cl-decf remaining)))
+    free))
+
+(defun codex--app-server-table-records-p (body widths metrics)
+  "Whether BODY would be easier to read as records given WIDTHS and METRICS."
+  (let ((threshold (if (cdr body) (max 2 (ceiling (length body) 3)) 1))
+        (affected 0))
+    (catch 'records
+      (dolist (row body)
+        (let ((tall 0))
+          (when (cl-loop
+                 for text in row for width in widths for (kind) in metrics
+                 for height = (unless (eq kind 'compact)
+                                (length (codex--app-server-wrap-cell text width)))
+                 thereis
+                 (or (and (or (eq kind 'compact) (and (eq kind 'token) (< width 12)))
+                          (seq-some (lambda (word) (> (string-width word) width))
+                                    (split-string text)))
+                     (and height (>= height 4) (>= (cl-incf tall) 2))
+                     (and (eq kind 'prose) (< width 12) (>= height 7))))
+            (when (>= (cl-incf affected) threshold) (throw 'records t)))))
+      nil)))
+
+(defun codex--app-server-table-records (rows metrics width)
+  "Format narrow ROWS as labeled records according to METRICS and WIDTH."
+  (let* ((labels (car rows))
+         (indent (+ 3 (apply #'max (mapcar #'string-width labels))))
+         (aligned (>= (- width indent)
+                      (if (seq-every-p (lambda (c) (eq (car c) 'compact)) metrics) 12 24)))
+         (gap (make-string (if aligned indent 2) ?\s))
+         (rule (propertize (make-string (max 1 width) ?─) 'face 'codex-app-server-status-face)))
+    (mapconcat
+     (lambda (row)
+       (string-join
+        (cl-loop for label in labels for i from 0
+                 for value = (or (nth i row) "")
+                 for head = (if aligned
+                                (concat label (make-string (- indent 1 (string-width label)) ?\s))
+                              (concat (string-join (codex--app-server-wrap-cell
+                                                    label (max 1 (1- width))) "\n ")
+                                      "\n" gap))
+                 collect
+                 (concat " " (propertize head 'face 'bold)
+                         (string-join (codex--app-server-wrap-cell
+                                       value (max 1 (- width (length gap))))
+                                      (concat "\n" gap))))
+        "\n"))
+     (cdr rows) (concat "\n" rule "\n"))))
 
 (defun codex--app-server-table-rule (widths char)
   "Join runs of CHAR following column WIDTHS."
@@ -5069,7 +5247,8 @@ alignment and other display properties in the scratch buffer."
                    (memq (get-text-property pos 'face rendered)
                          '(markdown-header-delimiter-face markdown-header-rule-face)))
           (put-text-property (+ start pos) (+ start next) 'display ""))
-        (dolist (prop '(face invisible composition keymap mouse-face help-echo codex-math))
+        (dolist (prop '(face invisible composition keymap mouse-face help-echo
+                        codex-math codex-block wrap-prefix))
           (when-let* ((value (get-text-property pos prop rendered)))
             (when (eq prop 'face)
               (let ((faces (ensure-list value)))
