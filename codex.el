@@ -771,6 +771,13 @@ SWITCHES is an optional list of command-line arguments."
                    #'codex--app-server-point-in-composer-p))
       (define-key map (kbd "C-c C-r") #'codex-app-server-search-input-history))
     (codex--term-bind-newline-keys map)
+    (when (eq backend 'app-server)
+      ;; Terminal Emacs receives a character, whereas a graphical frame
+      ;; receives a function key.  The native buffer has no PTY to handle RET.
+      (define-key map (kbd "RET") (lookup-key map [return]))
+      (define-key map (kbd "C-j") #'codex--terminal-insert-newline)
+      (when (eq codex-newline-keybinding-style 'newline-on-alt-return)
+        (define-key map (kbd "M-RET") #'codex--terminal-insert-newline)))
     (use-local-map map)))
 
 (defun codex--term-bind-newline-keys (map)

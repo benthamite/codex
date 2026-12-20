@@ -25,6 +25,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PROMPT = "Compare the output"
 END = "End of comparison."
+FOLLOW_UP = "Second visible reply."
 ROWS = 96
 
 CASES = {
@@ -74,6 +75,7 @@ a | b
              + "Longer text " * 12 + " | Details |\n| Other | "
              + "0123456789" * 15 + " | --- |"),
     "no-delta": ([], "Plain answer.\nNext line."),
+    "follow-up": ([], "## Top\n\nA [link](https://example.org) and **bold**."),
 }
 
 
@@ -96,7 +98,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.wfile.write(f"data: {data}\n\n".encode())
 
         prompt = PROMPT in str(items)
-        response_id = f"r{index}"
+        second = self.server.case == "follow-up" and "draft?" in str(items)
+        response_id = "r-next" if second else f"r{index}"
         event("created", response={"id": response_id})
         if prompt and index < len(commands):
             event("output_item.done", item=dict(
@@ -104,10 +107,13 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 arguments=json.dumps(dict(cmd=commands[index]))))
         else:
             text = answer + "\n\n" + END if prompt else PROMPT
-            msg = dict(id="m1", type="message", role="assistant", content=[])
+            if second:
+                text = FOLLOW_UP
+            msg = dict(id="m2" if second else "m1", type="message",
+                       role="assistant", content=[])
             event("output_item.added", item=msg, output_index=0)
             if self.server.case != "no-delta":
-                event("output_text.delta", item_id="m1", content_index=0,
+                event("output_text.delta", item_id=msg["id"], content_index=0,
                       output_index=0, delta=text)
             msg["content"] = [dict(type="output_text", text=text)]
             event("output_item.done", item=msg, output_index=0)
@@ -182,6 +188,11 @@ def capture(argv, env, work, cols, native, server, files):
         os.write(fd, b"draft?")
         drain(0.6)
         files[1].write_bytes(data)
+        if server.case == "follow-up":
+            os.write(fd, b"\r")
+            drain(45, FOLLOW_UP.encode())
+            drain(0.8)
+            files[2].write_bytes(data)
         os.write(fd, b"\x18\x03" if native else b"\x03\x03")
         drain(0.3)
     finally:
@@ -195,13 +206,15 @@ def screen(file, draft):
     try:
         start = next(i for i, line in enumerate(rows) if line.startswith("  >_ OpenAI Codex"))
         cursor = rows.index("› draft?▮" if draft else "› ▮Ask Codex to do anything")
-        end = cursor + 3 if draft else rows.index("  ← for agents · ? for shortcuts") + 1
+        end = cursor + 3 if draft else rows.index("  ← for agents · ? for shortcuts", cursor) + 1
     except (StopIteration, ValueError) as exc:
         raise ValueError(f"Missing banner, cursor or hints in {file.name}\n" +
                          "\n".join(rows)) from exc
     body = "\n".join(rows[start:end])
     if END not in body or "› " + PROMPT not in body or "  Worked for " not in body:
         raise ValueError(f"Incomplete session in {file.name}\n{body}")
+    if file.name == "second" and (FOLLOW_UP not in body or "› draft?" not in body):
+        raise ValueError(f"Incomplete follow-up in {file.name}\n{body}")
     return re.sub(r"(?m)^  Worked for (?:\d+m )?<?\d+s • \d\d:\d\d$",
                   "  Worked for <duration> • <clock>", body).splitlines()
 
@@ -237,10 +250,12 @@ trust_level="trusted"
     argv = ([emacs[0], "-nw", *emacs[1:], "--eval", START] if native else
             [args.codex, "--no-alt-screen", PROMPT])
     files = [home / "idle", home / "draft"]
+    if server.case == "follow-up":
+        files.append(home / "second")
     capture(argv, env, work, cols, native, server, files)
     subprocess.run(emacs + ["--batch", "--eval", RENDER, *files],
                    cwd=work, env=env, check=True, timeout=60)
-    return [screen(files[0], False), screen(files[1], True)]
+    return {file.name: screen(file, file.name == "draft") for file in files}
 
 
 def main():
@@ -269,7 +284,8 @@ def main():
             work.mkdir()
             (work / "sample.txt").write_text("sample token\n")
             cli, native = [run(args, mode, root, work, server) for mode in (False, True)]
-            for stage, expected, actual in zip(("idle", "draft"), cli, native):
+            for stage, expected in cli.items():
+                actual = native[stage]
                 print(case, stage, len(expected), "rows",
                       "match" if actual == expected else "differ", flush=True)
                 if expected != actual:

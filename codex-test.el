@@ -6963,6 +6963,22 @@ SENT-AT, when non-nil, is the send time string."
           (should (equal submitted (list buf window))))
       (kill-buffer buf))))
 
+(ert-deftest codex-test-app-server-character-return-follows-graphical-return ()
+  "The terminal RET event obeys the configured send and newline style."
+  (dolist (style '(newline-on-shift-return newline-on-alt-return
+                   shift-return-to-send super-return-to-send))
+    (with-temp-buffer
+      (let ((codex-newline-keybinding-style style))
+        (codex--term-setup-keymap 'app-server)
+        (should (eq (key-binding (kbd "RET")) (key-binding [return])))
+        (should (eq (key-binding (kbd "RET"))
+                    (if (memq style '(newline-on-shift-return newline-on-alt-return))
+                        #'codex--terminal-send-return
+                      #'codex--terminal-insert-newline)))
+        (should (eq (key-binding (kbd "C-j")) #'codex--terminal-insert-newline))
+        (when (eq style 'newline-on-alt-return)
+          (should (eq (key-binding (kbd "M-RET")) #'codex--terminal-insert-newline)))))))
+
 (ert-deftest codex-test-keymap-binds-tab-to-terminal-handler ()
   "Codex terminal buffers bind TAB to the backend-neutral handler."
   (with-temp-buffer

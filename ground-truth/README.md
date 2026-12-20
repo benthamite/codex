@@ -24,6 +24,7 @@ as well to exercise different wrapping boundaries. The fixtures target
 CLI 0.179.0. Eat renders both PTYs, giving Emacs one extra column for its
 continuation glyph. The comparison checks the session from its banner
 through the status and hints, including the cursor before and after typing.
+The follow-up case presses Return and checks the whole two-turn session.
 It ignores trailing spaces, elapsed time and the clock. A missing expected
 state or a text difference fails the run. It does not compare color, Emacs
 chrome, intermediate animation frames or the results of separate model calls.

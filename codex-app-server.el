@@ -1326,7 +1326,8 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
                             "  !        Shell command        C-c C-o  Expand output        q     Close\n"
                             "  C-v      Paste image          C-c C-↑  More reasoning\n"
                             "  C-c C-e  External editor      C-c C-↓  Less reasoning\n"
-                            "  C-c C-r  Search history\n\n")
+                            "  C-c C-r  Search history\n"
+                            "  ⌃j       New line\n\n")
                     'face 'codex-app-server-status-face))))
   (codex--app-server-refresh-footer))
 
