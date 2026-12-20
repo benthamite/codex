@@ -289,8 +289,9 @@ trust_level="trusted"
                     "markdown-mode", "compat", "emacs-eat"]:
         directory = ROOT if package == "codex" else args.sources / package
         emacs.extend(["-L", str(directory)])
+    # A background daemon would outlive its temporary home.
     argv = ([emacs[0], "-nw", *emacs[1:], "--eval", START] if native else
-            [args.codex, "--no-alt-screen", env["TEST_PROMPT"]])
+            [args.codex, "--no-daemon", "--no-alt-screen", env["TEST_PROMPT"]])
     files = [home / "idle", home / "draft"]
     if server.case == "follow-up":
         files.append(home / "second")
