@@ -4,6 +4,30 @@ Tools for verifying codex.el against the **real Codex CLI** instead of against
 codex.el's own code. A parity claim requires capturing the CLI's actual
 user-visible behavior first, then comparing codex.el against it.
 
+## `compare_sessions.py` — paired interactive sessions
+
+The comparison runs the official terminal UI and terminal Emacs with the
+native app-server backend. Each gets its own temporary Codex home and the
+same project and scripted Responses provider on loopback. The provider
+returns fixed text and read-only tool calls. This isolates rendering from
+variation between model samples. The test needs Python 3, ripgrep, the
+official Codex executable, Emacs, Eat and the package dependencies in an
+Elpaca sources directory. Use the executables directly to avoid wrappers
+that inject personal configuration.
+
+```bash
+python3 ground-truth/compare_sessions.py --codex /opt/homebrew/bin/codex --emacs /opt/homebrew/bin/emacs --cols 100
+```
+
+Use `--sources` if the dependency checkouts are elsewhere. Run at 80 columns
+as well to exercise different wrapping boundaries. The fixtures target
+CLI 0.179.0. Eat renders both PTYs, giving Emacs one extra column for its
+continuation glyph. The comparison checks the session from its banner
+through the status and hints, including the cursor before and after typing.
+It ignores trailing spaces, elapsed time and the clock. A missing expected
+state or a text difference fails the run. It does not compare color, Emacs
+chrome, intermediate animation frames or the results of separate model calls.
+
 ## `codex_gt.py` — what the user SEES
 
 Drives the real `codex` TUI under a pty and returns the rendered screen.
