@@ -285,11 +285,11 @@ because per-tool hooks can be frequent."
 (defvar-local codex--app-server-input-decoration-end nil
   "Marker at the end of app-server input composer decoration.")
 
-(defvar-local codex--app-server-composer-placeholder-index 0
-  "Index of the currently rendered idle composer placeholder.")
+(defvar-local codex--app-server-prediction-turn nil
+  "Last completed turn eligible for a native prediction.")
 
-(defvar-local codex--app-server-composer-placeholder-timer nil
-  "Legacy timer for older idle composer placeholder rotation.")
+(defvar-local codex--app-server-prediction nil
+  "Native predicted follow-up for the empty composer.")
 
 (defvar-local codex--app-server-completion-preview-face-cookies nil
   "Face-remap cookies for app-server completion preview faces.")
@@ -570,10 +570,6 @@ the terminal backends.")
 (defconst codex--app-server-user-prefix "› "
   "Prefix the Codex CLI shows before user messages.")
 
-(defconst codex--app-server-composer-placeholders
-  '("Ask Codex to do anything")
-  "Idle composer suggestion observed in the Codex CLI.")
-
 (cl-defmethod codex--term-make ((_backend (eql app-server)) buffer-name
                                 program &optional switches)
   "Create an app-server Codex buffer named BUFFER-NAME.
@@ -609,8 +605,7 @@ arguments."
       (setq-local codex--app-server-input-marker nil)
       (setq-local codex--app-server-input-decoration-start nil)
       (setq-local codex--app-server-input-decoration-end nil)
-      (setq-local codex--app-server-composer-placeholder-index 0)
-      (setq-local codex--app-server-composer-placeholder-timer nil)
+      (codex--app-server-clear-prediction)
       (setq-local codex--app-server-queued-turn-inputs nil)
       (setq-local codex--app-server-turn-start-pending-p nil)
       (setq-local codex--app-server-token-usage nil)
@@ -756,7 +751,7 @@ server answers, and an empty buffer would look like a hang."
   (codex--app-server-dismiss-questions)
   (codex--app-server-cancel-markdown-render)
   (codex--app-server-stop-status-timer)
-  (codex--app-server-stop-composer-placeholder-timer)
+  (codex--app-server-clear-prediction)
   (codex--app-server-remove-status-overlay)
   (codex--app-server-remove-startup-overlay)
   (codex--app-server-cleanup-owned-image-files)
@@ -899,6 +894,7 @@ can arrive before this buffer has learned its thread id; both belong here."
       (pcase method
         ("thread/started" (codex--app-server-thread-started params))
         ("thread/settings/updated" (codex--app-server-settings-updated params))
+        ("thread/prediction/updated" (codex--app-server-prediction-updated params))
         ("turn/started" (codex--app-server-turn-started params))
         ("turn/completed"
          (codex--app-server-resolve-question-turn params)
@@ -1055,6 +1051,7 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
       (unless (equal codex--app-server-thread-id thread-id)
         (codex--app-server-dismiss-questions)
         (setq codex--app-server-question-canceled-turns nil))
+      (codex--app-server-clear-prediction)
       (setq codex--app-server-thread-id thread-id)
       (codex--record-session-metadata thread-id thread-path)
       (setq codex--app-server-header-metadata metadata
@@ -1180,12 +1177,6 @@ those markers once so they track subsequent output above the prompt."
   (setq codex--app-server-input-decoration-start (copy-marker (point) t))
   (setq codex--app-server-input-decoration-end (copy-marker (point) t)))
 
-(defun codex--app-server-composer-placeholder ()
-  "Return the CLI placeholder text for the idle app-server composer."
-  (nth (mod codex--app-server-composer-placeholder-index
-            (length codex--app-server-composer-placeholders))
-       codex--app-server-composer-placeholders))
-
 (defun codex--app-server-enable-completion-preview ()
   "Enable native inline completion preview for app-server buffers."
   (when (fboundp 'completion-preview-mode)
@@ -1211,28 +1202,13 @@ those markers once so they track subsequent output above the prompt."
 
 (defun codex--app-server-show-idle-completion-preview ()
   "Show the idle composer suggestion through native completion preview."
-  (when (and (fboundp 'completion-preview--show)
+  (when (and codex--app-server-prediction
+             (fboundp 'completion-preview--show)
              (codex--app-server-input-active-p)
              (string-empty-p (codex--app-server-input-text)))
     (when-let* ((window (get-buffer-window (current-buffer) t)))
       (with-selected-window window
         (completion-preview--show)))))
-
-(defun codex--app-server-start-composer-placeholder-timer ()
-  "Preserve compatibility without rotating idle composer suggestions."
-  (codex--app-server-stop-composer-placeholder-timer))
-
-(defun codex--app-server-stop-composer-placeholder-timer ()
-  "Stop the idle composer placeholder timer in the current buffer."
-  (when (timerp codex--app-server-composer-placeholder-timer)
-    (cancel-timer codex--app-server-composer-placeholder-timer))
-  (setq codex--app-server-composer-placeholder-timer nil))
-
-(defun codex--app-server-advance-composer-placeholder (&optional buffer)
-  "Stop legacy placeholder timers in BUFFER without changing the composer."
-  (when (buffer-live-p (or buffer (current-buffer)))
-    (with-current-buffer (or buffer (current-buffer))
-      (codex--app-server-stop-composer-placeholder-timer))))
 
 (defun codex--app-server-refresh-input-decoration ()
   "Refresh input boundary markers without changing pending user text."
@@ -1802,6 +1778,7 @@ way.  The wording below is therefore this client's own."
   (when (equal (alist-get 'threadId params) codex--app-server-thread-id)
     (codex--app-server-dismiss-verifications t)
     (codex--app-server-dismiss-questions)
+    (codex--app-server-clear-prediction)
     (setq codex--app-server-thread-id nil)
     (codex--app-server-insert-status
      "Thread closed by the server after being idle; /resume to continue")))
@@ -3083,6 +3060,7 @@ than appends."
 
 (defun codex--app-server-turn-started (params)
   "Record app-server turn startup PARAMS and begin the status indicator."
+  (codex--app-server-clear-prediction)
   (let ((turn (alist-get 'turn params)))
     (setq codex--app-server-turn-start-pending-p nil)
     (setq codex--app-server-current-turn-id (alist-get 'id turn))
@@ -3107,9 +3085,36 @@ than appends."
   (codex--app-server-ensure-trailing-newline)
   (codex--app-server-show-turn-time (alist-get 'turn params))
   (codex--app-server-refresh-footer)
-  (codex--app-server-show-idle-completion-preview)
+  (let ((turn (alist-get 'turn params)))
+    (setq codex--app-server-prediction-turn
+          (and (not codex--app-server-queued-turn-inputs)
+               (equal (alist-get 'status turn) "completed")
+               (alist-get 'id turn))))
   (run-hooks 'codex-app-server-turn-completed-hook)
   (codex--app-server-flush-turn-queue))
+
+(defun codex--app-server-clear-prediction ()
+  "Discard the previous turn's suggestion and ignore further updates."
+  (when (and codex--app-server-prediction
+             (bound-and-true-p completion-preview-active-mode))
+    (completion-preview-active-mode -1))
+  (setq codex--app-server-prediction nil
+        codex--app-server-prediction-turn nil))
+
+(defun codex--app-server-prediction-updated (params)
+  "Preview a native follow-up from PARAMS only for the expected turn."
+  (when (and codex--app-server-prediction-turn
+             (equal (alist-get 'threadId params) codex--app-server-thread-id)
+             (equal (alist-get 'sourceTurnId params)
+                    codex--app-server-prediction-turn))
+    (setq codex--app-server-prediction-turn nil)
+    (when-let* ((result (alist-get 'result params))
+                ((equal "completed" (alist-get 'type result)))
+                (text (alist-get 'text result))
+                ((stringp text))
+                ((not (string-blank-p text))))
+      (setq codex--app-server-prediction text)
+      (codex--app-server-show-idle-completion-preview))))
 
 (defun codex--app-server-show-turn-time (turn)
   "Display the duration and local completion time reported for TURN."
@@ -3369,7 +3374,8 @@ and queues follow-up input while a turn is in progress."
   (let ((text (string-trim-left (codex--app-server-input-text))))
     (cond
      (codex--app-server-turn-active-p (codex--app-server-queue-input))
-     ((string-empty-p text) (codex--app-server-accept-idle-suggestion))
+     ((string-empty-p (codex--app-server-input-text))
+      (codex--app-server-accept-idle-suggestion))
      ((string-prefix-p "/" text) (codex--app-server-complete-slash text))
      ((codex--app-server-completion-bounds "$")
       (codex--app-server-complete-mention))
@@ -3377,11 +3383,9 @@ and queues follow-up input while a turn is in progress."
 
 (defun codex--app-server-accept-idle-suggestion ()
   "Accept the idle app-server composer suggestion."
-  (if (and (bound-and-true-p completion-preview-active-mode)
-           (fboundp 'completion-preview-insert))
-      (completion-preview-insert)
-    (codex--app-server-replace-input
-     (codex--app-server-composer-placeholder))))
+  (when-let* ((text codex--app-server-prediction))
+    (codex--app-server-clear-prediction)
+    (codex--app-server-replace-input text)))
 
 (defun codex--app-server-complete-slash (text)
   "Complete the slash command TEXT in the input region."
@@ -3431,9 +3435,10 @@ qualified name of a plugin-provided skill begins with its plugin, so
              (>= (point) codex--app-server-input-marker)
              (not codex--app-server-turn-active-p))
     (cond
-     ((and (= (point) codex--app-server-input-marker)
+     ((and codex--app-server-prediction
+           (= (point) codex--app-server-input-marker)
            (string-empty-p (codex--app-server-input-text)))
-      (list (point) (point) (list (codex--app-server-composer-placeholder))
+      (list (point) (point) (list codex--app-server-prediction)
             :exclusive 'no))
      ((codex--app-server-completion-bounds "$")
       (pcase-let ((`(,start . ,end)
@@ -6727,6 +6732,7 @@ When FRONT is non-nil, preserve it ahead of already queued submissions."
 
 (defun codex--app-server-send-turn-start (submission)
   "Send captured SUBMISSION as a new app-server turn."
+  (codex--app-server-clear-prediction)
   (setq codex--app-server-turn-start-pending-p t)
   (condition-case err
       (codex--app-server-send-request

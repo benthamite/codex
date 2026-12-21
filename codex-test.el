@@ -2378,30 +2378,41 @@ assertion in `eat--t-cur-left' on the following cursor move."
         (should (eq 1 (get-text-property 0 'cursor footer)))))
     (should (equal "draft\ncontinued" (codex--app-server-input-text)))))
 
-(ert-deftest codex-test-app-server-composer-placeholder-sequence-matches-cli ()
-  "The composer uses the CLI's stable idle suggestion."
-  (should (equal (codex--app-server-composer-placeholder)
-                 "Ask Codex to do anything")))
+(ert-deftest codex-test-app-server-prediction-scope ()
+  "Only a prediction for the latest completed turn may reach the composer."
+  (with-temp-buffer
+    (codex-app-server-mode)
+    (codex--app-server-setup-input-region)
+    (setq codex--app-server-thread-id "a")
+    (should-not (codex--app-server-completion-at-point))
+    (codex--app-server-complete-or-queue)
+    (should (equal "" (codex--app-server-input-text)))
+    (codex--app-server-turn-completed
+     '((turn (id . "2") (status . "completed"))))
+    (dolist (pair '(("a" "1") ("b" "2") ("a" "2")))
+      (codex--app-server-handle-notification
+       `((method . "thread/prediction/updated")
+         (params (threadId . ,(car pair)) (sourceTurnId . ,(cadr pair))
+                 (result (type . "completed") (text . "Run the tests")))))
+      (should (equal codex--app-server-prediction
+                     (and (equal pair '("a" "2")) "Run the tests"))))
+    (codex--app-server-clear-prediction)
+    (should-not (codex--app-server-completion-at-point))))
 
-(ert-deftest codex-test-app-server-composer-placeholder-does-not-rotate ()
-  "Idle app-server composer does not install a rotating suggestion timer."
-  (let ((process (start-process "codex-test-sleep" nil "sleep" "30")))
-    (unwind-protect
-        (with-temp-buffer
-          (rename-buffer "*codex:/tmp/app-server-composer-static/*" t)
-          (setq-local codex--app-server-process process)
-          (cl-letf (((symbol-function 'codex--app-server-separator-width)
-                     (lambda () 40))
-                    ((symbol-function 'codex--app-server-composer-status-line)
-                     (lambda () "  gpt-5.5 high fast · /tmp")))
-            (codex--app-server-setup-input-region))
-          (should-not codex--app-server-composer-placeholder-timer)
-          (let ((text (buffer-substring-no-properties (point-min) (point-max))))
-            (should (string-match-p "^› $" text))
-            (should-not (string-match-p "Ask Codex to do anything" text)))
-          (should (equal (codex--app-server-input-text) "")))
-      (when (process-live-p process)
-        (delete-process process)))))
+(ert-deftest codex-test-app-server-empty-prediction ()
+  "Failed and empty predictions leave the composer blank."
+  (with-temp-buffer
+    (codex-app-server-mode)
+    (codex--app-server-setup-input-region)
+    (setq codex--app-server-thread-id "a")
+    (dolist (result '(((type . "failed"))
+                      ((type . "completed") (text . :null))
+                      ((type . "completed") (text . " "))))
+      (setq codex--app-server-prediction-turn "2")
+      (codex--app-server-prediction-updated
+       `((threadId . "a") (sourceTurnId . "2") (result . ,result)))
+      (should-not (codex--app-server-completion-at-point))
+      (should-not codex--app-server-prediction-turn))))
 
 (ert-deftest codex-test-app-server-idle-suggestion-is-a-completion-candidate ()
   "The idle suggestion is completion metadata, not inserted text."
@@ -2416,16 +2427,18 @@ assertion in `eat--t-cur-left' on the following cursor move."
         (codex-app-server-mode)
         (codex--app-server-setup-input-region)
         (goto-char codex--app-server-input-marker)
+        (setq codex--app-server-prediction "Run the tests")
+        (codex--app-server-show-idle-completion-preview)
         (pcase-let ((`(,start ,end ,collection . ,_)
                      (codex--app-server-completion-at-point)))
           (should (= start (point)))
           (should (= end (point)))
-          (should (member "Ask Codex to do anything"
+          (should (member "Run the tests"
                           (all-completions "" collection))))
         (when (fboundp 'completion-preview-mode)
           (should completion-preview-active-mode))))
     (let ((text (buffer-substring-no-properties (point-min) (point-max))))
-      (should-not (string-match-p "Ask Codex to do anything" text)))
+      (should-not (string-match-p "Run the tests" text)))
     (should (equal (codex--app-server-input-text) ""))))
 
 (ert-deftest codex-test-app-server-idle-suggestion-uses-autosuggestion-face ()
@@ -2448,9 +2461,10 @@ assertion in `eat--t-cur-left' on the following cursor move."
                (lambda () "  gpt-5.5 high fast · /tmp")))
       (codex-app-server-mode)
       (codex--app-server-setup-input-region)
+      (setq codex--app-server-prediction "Run the tests")
       (codex--term-send-action 'app-server :tab))
     (should (equal (codex--app-server-input-text)
-                   "Ask Codex to do anything"))))
+                   "Run the tests"))))
 
 (ert-deftest codex-test-app-server-idle-suggestion-disappears-when-typing ()
   "Typing makes the idle completion inapplicable."
@@ -2463,10 +2477,11 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (codex-app-server-mode)
       (codex--app-server-setup-input-region)
       (goto-char codex--app-server-input-marker)
+      (setq codex--app-server-prediction "Run the tests")
       (insert "draft"))
     (let ((text (buffer-substring-no-properties (point-min) (point-max))))
       (should (string-match-p "^› draft$" text))
-      (should-not (string-match-p "Ask Codex to do anything" text))
+      (should-not (string-match-p "Run the tests" text))
       (should-not (codex--app-server-completion-at-point)))
     (should (equal (codex--app-server-input-text) "draft"))))
 
