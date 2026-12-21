@@ -443,7 +443,7 @@ keys; see `codex--app-server-take-submission'.")
   "Text of the most recent completed assistant message.")
 
 (defvar-local codex--app-server-service-tier nil
-  "Service tier selected for the current app-server thread.")
+  "Confirmed thread tier, 'default' for standard speed, or nil if unknown.")
 
 (defvar-local codex--app-server-current-model-id nil
   "Model id currently selected for this app-server thread.")
@@ -1067,7 +1067,9 @@ When DEFER-INPUT is non-nil, leave input rendering to the caller."
                      (alist-get 'effort metadata)
                      codex-reasoning-effort)))
     (unless (equal codex--app-server-thread-id thread-id)
-      (setq codex--app-server-effective-permissions nil))
+      (setq codex--app-server-effective-permissions nil
+            codex--app-server-service-tier nil))
+    (codex--app-server-record-tier params)
     (codex--app-server-record-permission-settings params)
     (setq codex--app-server-direct-input-p
           (if (assq 'canAcceptDirectInput thread)
@@ -1337,7 +1339,7 @@ those markers once so they track subsequent output above the prompt."
          (model (or (alist-get 'displayName (codex--app-server-current-model-record))
                     (codex--app-server-header-model-label nil metadata)))
          (effort (codex--app-server-header-effort metadata))
-         (tier (codex--app-server-config-string "service_tier"))
+         (tier codex--app-server-service-tier)
          (directory (directory-file-name
                      (codex--app-server-header-directory-label metadata)))
          ;; Truncate before laying out either footer row.  A resumed thread
@@ -1585,11 +1587,22 @@ Restore SUBMISSION if the transport signals before accepting the request."
                     (alist-get 'model (alist-get 'settings mode))))
          (effort (if (assq 'effort settings) (alist-get 'effort settings)
                    (alist-get 'reasoning_effort (alist-get 'settings mode)))))
+    (codex--app-server-record-tier settings)
     (codex--app-server-record-permission-settings settings)
     (when (and (member kind '("plan" "default")) model)
       (unless codex--app-server-collaboration-mode
         (setq codex--app-server-default-effort codex-reasoning-effort))
       (codex--app-server-record-mode kind model effort))))
+
+(defun codex--app-server-record-tier (settings)
+  "Record the service tier in SETTINGS, leaving omitted fields alone."
+  (when-let* ((field (assq 'serviceTier settings)))
+    (setq codex--app-server-service-tier
+          (pcase (cdr field)
+            ("priority" "fast")
+            ('nil "default")
+            (tier tier)))
+    (codex--app-server-refresh-footer)))
 
 (defun codex--app-server-current-cwd ()
   "Return the absolute working directory for app-server requests."
@@ -1814,7 +1827,8 @@ way.  The wording below is therefore this client's own."
     (codex--app-server-dismiss-verifications t)
     (codex--app-server-dismiss-questions)
     (codex--app-server-clear-prediction)
-    (setq codex--app-server-thread-id nil)
+    (setq codex--app-server-thread-id nil
+          codex--app-server-service-tier nil)
     (codex--app-server-insert-status
      "Thread closed by the server after being idle; /resume to continue")))
 
@@ -2506,16 +2520,19 @@ Return non-nil only when a reset was requested."
 
 (defun codex--app-server-apply-fast-mode (tier enabled)
   "Apply service TIER to the thread and report whether fast mode is ENABLED."
-  (codex--app-server-send-request
-   "thread/settings/update"
-   `((threadId . ,codex--app-server-thread-id) (serviceTier . ,tier))
-   (lambda (_result error)
-     (if error
-         (codex--app-server-insert-status
-          (format "Fast mode update failed: %S" error))
-       (setq codex--app-server-service-tier tier)
-       (codex--app-server-insert-status
-        (if enabled "Fast mode enabled" "Fast mode disabled"))))))
+  (let ((thread codex--app-server-thread-id))
+    (unless thread (user-error "No active Codex thread"))
+    (codex--app-server-send-request
+     "thread/settings/update"
+     `((threadId . ,thread) (serviceTier . ,tier))
+     (lambda (_result error)
+       (when (equal thread codex--app-server-thread-id)
+         (if error
+             (codex--app-server-insert-status
+              (format "Fast mode update failed: %S" error))
+           (codex--app-server-record-tier `((serviceTier . ,tier)))
+           (codex--app-server-insert-status
+            (if enabled "Fast mode enabled" "Fast mode disabled"))))))))
 
 (defun codex--app-server-read-usage ()
   "Read Codex account usage through `account/usage/read'."

@@ -2283,10 +2283,8 @@ assertion in `eat--t-cur-left' on the following cursor move."
           (codex-reasoning-effort "xhigh")
           (codex--buffer-directory epoch-directory))
       (cl-letf (((symbol-function 'codex--app-server-separator-width)
-                 (lambda () 30))
-                ((symbol-function 'codex--app-server-config-string)
-                 (lambda (key)
-                   (and (equal key "service_tier") "fast"))))
+                 (lambda () 30)))
+        (codex--app-server-record-tier '((serviceTier . "priority")))
         (codex--app-server-setup-input-region)))
     (should (equal (buffer-substring-no-properties (point-min) (point-max))
                    (concat (codex--app-server-composer-rule) "\n› ")))
@@ -2294,6 +2292,24 @@ assertion in `eat--t-cur-left' on the following cursor move."
                             (overlay-get codex--app-server-footer 'after-string)))
     (should (= (point-max) codex--app-server-input-marker))
     (should (equal (codex--app-server-input-text) ""))))
+
+(ert-deftest codex-test-app-server-thread-tier ()
+  "Keep server-confirmed speed through partial updates and clear it on Off."
+  (with-temp-buffer
+    (setq-local codex--app-server-thread-id "a")
+    (codex--app-server-thread-started '((thread (id . "a")) (serviceTier)))
+    (should (equal codex--app-server-service-tier "default"))
+    (codex--app-server-settings-updated '((threadSettings (serviceTier . "priority"))))
+    (codex--app-server-thread-started '((thread (id . "a"))))
+    (should (equal codex--app-server-service-tier "fast"))
+    (cl-letf (((symbol-function 'codex--app-server-send-request)
+               (lambda (method params done)
+                 (should (equal method "thread/settings/update"))
+                 (should (equal params '((threadId . "a") (serviceTier))))
+                 (funcall done nil nil)))
+              ((symbol-function 'codex--app-server-insert-status) #'ignore))
+      (codex--app-server-apply-fast-mode nil nil)
+      (should (equal codex--app-server-service-tier "default")))))
 
 (ert-deftest codex-test-app-server-styles-session-elements ()
   "Style distinct UI elements while leaving the draft editable and unstyled."
