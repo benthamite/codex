@@ -558,6 +558,41 @@ Most bindings are installed dynamically by `codex--term-setup-keymap',
 since they depend on `codex-newline-keybinding-style' and are shared with
 the terminal backends.")
 
+(define-key codex-app-server-mode-map (kbd "C-c C-l") #'codex-app-server-ace-link)
+
+(defvar ace-link-major-mode-actions)
+(defvar avy-action)
+(declare-function avy-process "avy" (candidates &optional overlay-fn cleanup-fn))
+(declare-function markdown-follow-thing-at-point "markdown-mode" (arg))
+
+(with-eval-after-load 'ace-link
+  (add-to-list 'ace-link-major-mode-actions
+               '(codex-app-server-ace-link codex-app-server-mode)))
+
+(defun codex-app-server-ace-link ()
+  "Use ace-link to follow a visible Markdown link in the selected window."
+  (interactive)
+  (unless (require 'ace-link nil t)
+    (user-error "Install ace-link to select a visible link"))
+  (let ((links (codex--app-server-visible-links (window-start) (window-end nil t)))
+        (avy-action nil))
+    (unless links (user-error "No visible links"))
+    (let ((pos (avy-process links)))
+      (when (numberp pos)
+        (goto-char pos)
+        (markdown-follow-thing-at-point nil)))))
+
+(defun codex--app-server-visible-links (start end)
+  "Return one visible position per rendered link between START and END."
+  (let ((pos start) links)
+    (while (< pos end)
+      (let ((map (get-text-property pos 'keymap)))
+        (when (and map (eq (lookup-key map [return]) #'markdown-follow-thing-at-point)
+                   (not (invisible-p pos)))
+          (push pos links)))
+      (setq pos (next-single-property-change pos 'keymap nil end)))
+    (nreverse links)))
+
 (define-derived-mode codex-app-server-mode fundamental-mode "Codex"
   "Major mode for Codex app-server session buffers."
   (add-hook 'completion-at-point-functions
@@ -1350,8 +1385,8 @@ those markers once so they track subsequent output above the prompt."
                             "  /        Commands             ←        Agents               ⌃t    Open transcript\n"
                             "  @        Mention files        C-g      Interrupt            F3    Find text\n"
                             "  !        Shell command        C-c C-o  Expand output        q     Close\n"
-                            "  C-v      Paste image          C-c C-↑  More reasoning\n"
-                            "  C-c C-e  External editor      C-c C-↓  Less reasoning\n"
+                            "  C-v      Paste image          C-c C-↑  More reasoning       RET   Follow link\n"
+                            "  C-c C-e  External editor      C-c C-↓  Less reasoning       C-c C-l  Ace-link\n"
                             "  C-c C-r  Search history\n"
                             "  ⌃j       New line\n\n")
                     'face 'codex-app-server-status-face))))
@@ -4769,6 +4804,16 @@ Uses `gfm-mode' when available, falling back to a built-in highlighter."
       (codex--app-server-transplant-markdown rendered start)
       (codex--tex-render-region start end))))
 
+(defvar markdown-mode-mouse-map)
+
+(defun codex--app-server-link-map ()
+  "Extend Markdown’s mouse bindings with both forms of Return in Codex."
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map markdown-mode-mouse-map)
+    (define-key map (kbd "RET") #'markdown-follow-thing-at-point)
+    (define-key map [return] #'markdown-follow-thing-at-point)
+    map))
+
 (defun codex--app-server-markdown-rendered-string (text)
   "Return TEXT fontified through `gfm-mode' with markup hidden.
 TEXT may be a partial stream, so a temporary final newline satisfies
@@ -4783,6 +4828,7 @@ TEXT may be a partial stream, so a temporary final newline satisfies
         (unless (bolp)
           (insert "\n"))
         (delay-mode-hooks (gfm-mode))
+        (setq-local markdown-mode-mouse-map (codex--app-server-link-map))
         (setq-local markdown-hide-markup t)
         (setq-local markdown-regex-escape
                     codex--app-server-markdown-escape-regexp)
@@ -5019,7 +5065,7 @@ following it would cross the edge.  The CLI keeps the word in place."
                (cl-incf col)))))))
 
 (defun codex--app-server-layout-links ()
-  "Show link destinations beside labels, keeping the original mouse action."
+  "Give each label and its displayed destination a single link keymap."
   (while (re-search-forward "\\[[^]\n]+\\](" nil t)
     (let ((start (match-beginning 0))
           (suffix (- (point) 2)))
@@ -5032,6 +5078,7 @@ following it would cross the edge.  The CLI keeps the word in place."
                    (target (if (file-name-absolute-p path)
                                (file-relative-name (url-unhex-string path))
                              url)))
+              (put-text-property (1+ start) end 'keymap markdown-mode-mouse-map)
               (unless (equal label target)
                 (remove-list-of-text-properties suffix end '(invisible))
                 (put-text-property suffix end 'codex-display

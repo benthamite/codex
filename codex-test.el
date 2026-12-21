@@ -5981,6 +5981,40 @@ pluses belong to the file and are not unified-diff markers."
         (call-interactively command))
       (should (equal opened-url "https://example.com/")))))
 
+(ert-deftest codex-test-app-server-link-keys ()
+  "Return and ace-link follow rendered links without submitting a draft."
+  (skip-unless (and (require 'markdown-mode nil t) (require 'ace-link nil t)))
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (codex-app-server-mode)
+      (codex--term-setup-keymap 'app-server)
+      (insert "[First](https://example.org/) and [this thread](https://example.com/?a=1&b=2).")
+      (codex--app-server-fontify-markdown (point-min) (point-max))
+      (codex--app-server-setup-input-region)
+      (goto-char (point-max))
+      (insert "Draft")
+      (let ((draft (buffer-string))
+            (target "https://example.com/?a=1&b=2")
+            opened)
+        (cl-letf (((symbol-function 'browse-url)
+                   (lambda (url &rest _) (push url opened))))
+          (goto-char (point-min))
+          (search-forward "this ")
+          (execute-kbd-macro [return])
+          (search-forward "thread")
+          (execute-kbd-macro (kbd "RET"))
+          (should (equal opened (list target target)))
+          (should (= 2 (length (codex--app-server-visible-links
+                                (point-min) (point-max)))))
+          (let ((avy-keys '(?a ?s)))
+            (execute-kbd-macro (kbd "C-c C-l s"))
+            (should (equal (car opened) target))
+            (let ((unread-command-events '(?a)))
+              (ace-link)))
+          (should (equal opened (list "https://example.org/" target target target)))
+          (should (equal draft (buffer-string))))))))
+
 (ert-deftest codex-test-app-server-markdown-escapes-only-punctuation ()
   "Keep unsupported math verbatim, and use CommonMark escapes outside math."
   (skip-unless (require 'markdown-mode nil t))
