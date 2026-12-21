@@ -213,6 +213,10 @@ def capture(argv, env, work, cols, native, server, files):
                 if not chunk:
                     break
                 data.extend(chunk)
+                if server.background and not server.answered and b"]11;?" in data:
+                    server.answered = True
+                    channel = b"ffff" if server.background == "light" else b"0000"
+                    os.write(fd, b"\x1b]11;rgb:" + b"/".join([channel] * 3) + b"\x1b\\")
                 if b"\x1b[6n" in chunk:
                     os.write(fd, b"\x1b[1;1R")
                 if until and until in data:
@@ -244,7 +248,8 @@ def screen(file, draft):
     rows = [line.rstrip() for line in Path(str(file) + ".txt").read_text().splitlines()]
     try:
         start = next(i for i, line in enumerate(rows) if line.startswith("  >_ OpenAI Codex"))
-        cursor = rows.index("› draft?▮" if draft else "› ▮Ask Codex to do anything")
+        empty = "› ▮" if file.parent.name == "native" else "› ▮Ask Codex to do anything"
+        cursor = rows.index("› draft?▮" if draft else empty)
         end = cursor + 3 if draft else rows.index("  ← for agents · ? for shortcuts", cursor) + 1
         if draft and end < len(rows) and rows[end].startswith("  "):
             end += 1
@@ -301,6 +306,32 @@ trust_level="trusted"
     return {file.name: screen(file, file.name == "draft") for file in files}
 
 
+def check_palette(args):
+    """Read SGR colors before Eat strips them. Pair with the CLI palette ERT."""
+    samples = {
+        ">_ ": (26, 75), "Tip:": (124, 211), "GPT-6.3-Astra medium": (130, 223),
+        "~/project": (28, 151), "# Top": (124, 211), "bold": (124, 211),
+        "italic": (124, 211), "• ": (23, 116), "  > Quote": (126, 225),
+        "   Name": (172, 223), "x": (28, 150),
+    }
+    for index, background in enumerate(("light", "dark")):
+        with tempfile.TemporaryDirectory() as tmp, http.server.HTTPServer(
+                ("127.0.0.1", 0), Provider) as server:
+            server.case = "markdown"
+            server.background, server.answered = background, False
+            root = Path(tmp).resolve()
+            work = root / "project"
+            work.mkdir()
+            run(args, False, root, work, server)
+            raw = (root / "cli/idle").read_bytes().decode()
+            for token, colors in samples.items():
+                if f"\x1b[38;5;{colors[index]};49m{token}" not in raw:
+                    raise ValueError(f"{background} CLI palette changed at {token!r}")
+            if "\x1b[38;5;{};49m\x1b]8;;https://example.org".format((27, 111)[index]) not in raw:
+                raise ValueError(f"{background} CLI link color changed")
+            print(background, "CLI palette matches captured samples", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", required=True, help="path to the official binary")
@@ -310,6 +341,8 @@ def main():
     parser.add_argument("--cols", type=int, default=100)
     parser.add_argument("--case", choices=CASES, action="append")
     parser.add_argument("--model", default="gpt-6.3-astra")
+    parser.add_argument("--check-palette", action="store_true",
+                        help="check the reference CLI light and dark colors at 100 columns")
     args = parser.parse_args()
     args.codex, args.emacs = shutil.which(args.codex), shutil.which(args.emacs)
     if not args.codex or not args.emacs or not shutil.which("rg"):
@@ -317,11 +350,16 @@ def main():
     args.codex = os.path.abspath(args.codex)
     args.emacs = os.path.abspath(args.emacs)
     args.sources = args.sources.resolve()
+    if args.check_palette:
+        args.cols = 100
+        check_palette(args)
+        return 0
     failures = 0
     for case in args.case or CASES:
         with tempfile.TemporaryDirectory() as tmp, http.server.HTTPServer(
                 ("127.0.0.1", 0), Provider) as server:
             server.case = case
+            server.background = None
             root = Path(tmp).resolve()
             work = root / "project"
             work.mkdir()
@@ -329,6 +367,15 @@ def main():
             cli, native = [run(args, mode, root, work, server) for mode in (False, True)]
             for stage, expected in cli.items():
                 actual = native[stage]
+                # Check both intentional differences independently of the transcript.
+                if stage != "draft":
+                    expected[expected.index("› ▮Ask Codex to do anything")] = "› ▮"
+                    print(case, stage, "native composer omits CLI placeholder")
+                elif case == "long-title" and expected[-2].startswith("  GPT-"):
+                    # This ASCII fixture overflows into the hint row in the CLI.
+                    # Native keeps exactly the idle status line, even in a draft.
+                    expected[-2:] = [cli["idle"][-2]]
+                    print(case, stage, "native keeps idle status on one row")
                 print(case, stage, len(expected), "rows",
                       "match" if actual == expected else "differ", flush=True)
                 if expected != actual:

@@ -91,32 +91,36 @@ message rather than interrupting the session.")
   :group 'codex-app-server)
 
 (defface codex-app-server-user-face
-  '((((class color) (background dark)) :background "#444444" :foreground "#eeeeee" :extend t)
-    (((class color) (background light)) :background "#eeeeee" :foreground "#303030" :extend t)
+  '((((class color) (background dark)) :background "#262626" :extend t)
+    (((class color) (background light)) :background "#ffffff" :extend t)
     (t :inherit highlight :extend t))
   "Face for submitted user messages and their padding."
   :group 'codex-app-server)
 
 (defface codex-app-server-accent-face
   '((((class color) (background dark)) :foreground "#ff87af")
+    (((class color) (background light)) :foreground "#af0000")
     (t :inherit font-lock-keyword-face))
   "Face for the startup tip and Markdown emphasis."
   :group 'codex-app-server)
 
 (defface codex-app-server-model-face
   '((((class color) (background dark)) :foreground "#ffd7af")
+    (((class color) (background light)) :foreground "#af5f00")
     (t :inherit font-lock-type-face))
-  "Face for the active model and reasoning settings."
+  "Face for the active model, reasoning settings and minor headings."
   :group 'codex-app-server)
 
 (defface codex-app-server-directory-face
   '((((class color) (background dark)) :foreground "#afd7af")
+    (((class color) (background light)) :foreground "#008700")
     (t :inherit font-lock-string-face))
   "Face for the directory below the composer."
   :group 'codex-app-server)
 
 (defface codex-app-server-list-face
   '((((class color) (background dark)) :foreground "#87d7d7")
+    (((class color) (background light)) :foreground "#005f5f")
     (t :inherit font-lock-builtin-face))
   "Face for Markdown list markers."
   :group 'codex-app-server)
@@ -133,19 +137,65 @@ message rather than interrupting the session.")
 
 (defface codex-app-server-heading-face
   '((((class color) (background dark)) :foreground "#ffaf87" :weight bold)
+    (((class color) (background light)) :foreground "#d70000" :weight bold)
     (t :inherit bold))
   "Face for Markdown headings in app-server Codex buffers."
   :group 'codex-app-server)
 
 (defface codex-app-server-code-face
-  '((t :underline t))
+  '((((class color) (background dark)) :foreground "#afd787" :underline t)
+    (((class color) (background light)) :foreground "#008700" :underline t)
+    (t :underline t))
   "Face for Markdown code in app-server Codex buffers."
   :group 'codex-app-server)
 
 (defface codex-app-server-command-face
   '((((class color) (background dark)) :foreground "#5fafff")
+    (((class color) (background light)) :foreground "#005fd7")
     (t :inherit font-lock-builtin-face))
   "Face for command lines in app-server Codex buffers."
+  :group 'codex-app-server)
+
+(defface codex-app-server-title-face
+  '((((class color) (background dark)) :foreground "#ffafaf")
+    (((class color) (background light)) :foreground "#af0000")
+    (t :inherit default))
+  "Face for the conversation title in the composer."
+  :group 'codex-app-server)
+
+(defface codex-app-server-link-face
+  '((((class color) (background dark)) :foreground "#87afff" :underline t)
+    (((class color) (background light)) :foreground "#005fff" :underline t)
+    (t :inherit default :underline t))
+  "Face for links in Markdown replies."
+  :group 'codex-app-server)
+
+(defface codex-app-server-quote-face
+  '((((class color) (background dark)) :foreground "#ffd7ff")
+    (((class color) (background light)) :foreground "#af0087")
+    (t :inherit default))
+  "Face for quoted paragraphs."
+  :group 'codex-app-server)
+
+(defface codex-app-server-table-header-face
+  '((((class color) (background dark)) :foreground "#ffd7af" :weight bold)
+    (((class color) (background light)) :foreground "#d78700" :weight bold)
+    (t :inherit default :weight bold))
+  "Face for table column labels."
+  :group 'codex-app-server)
+
+(defface codex-app-server-executable-face
+  '((((class color) (background dark)) :foreground "#89b4fa")
+    (((class color) (background light)) :foreground "#1e66f5")
+    (t :inherit default))
+  "Face for the executable in a completed command."
+  :group 'codex-app-server)
+
+(defface codex-app-server-argument-face
+  '((((class color) (background dark)) :foreground "#cdd6f4")
+    (((class color) (background light)) :foreground "#4c4f69")
+    (t :inherit default))
+  "Face for arguments in a completed command."
   :group 'codex-app-server)
 
 (defface codex-app-server-reasoning-face
@@ -1354,24 +1404,25 @@ those markers once so they track subsequent output above the prompt."
                              " · Plan")))
          (label (concat "  " (propertize settings 'face 'codex-app-server-model-face)
                         " · " (propertize directory 'face 'codex-app-server-directory-face)
-                        (unless (string-empty-p title) (concat " · " title)))))
+                        (unless (string-empty-p title)
+                          (concat " · " (propertize title 'face 'codex-app-server-title-face))))))
     (codex--app-server-fit-status label (codex--app-server-display-width))))
 
 (defun codex--app-server-fit-status (label width)
-  "Fit LABEL in WIDTH columns, using the hint row while editing."
-  (cond
-   ((or codex--app-server-footer-empty (<= (string-width label) width))
-    (truncate-string-to-width label width nil nil "…"))
-   (t
-    (let* ((head (truncate-string-to-width label width))
-           (cut (or (and (eq (aref label (length head)) ?\s) (length head))
-                    (and (string-match ".*[/ ]" head)
-                         (> (match-end 0) 2) (match-end 0))
-                    (length head))))
-      (concat (string-trim-right (substring label 0 cut)) "\n  "
-              (truncate-string-to-width
-               (string-trim-left (substring label cut)) (max 1 (- width 2))
-               nil nil "…"))))))
+  "Keep LABEL on one row of WIDTH columns, even with a draft."
+  (let ((line (truncate-string-to-width label width nil nil "…"))
+        (window (get-buffer-window (current-buffer) t)))
+    ;; A fallback font can make even the ellipsis wider than one cell.
+    (when (and window (display-graphic-p (window-frame window))
+               (fboundp 'string-pixel-width))
+      (save-excursion
+        (with-selected-window window
+          (let ((limit (window-body-width window t)))
+            (while (and (> width 0) (> (string-pixel-width line) limit))
+              (setq width (1- width)
+                    line (if (zerop width) ""
+                           (truncate-string-to-width label width nil nil "…"))))))))
+    line))
 
 (defun codex-app-server-toggle-shortcuts ()
   "Show or hide the native shortcut legend above the empty composer."
@@ -4130,7 +4181,9 @@ the way the Codex CLI groups them onto one `└ Read FILE, FILE' line."
         (save-excursion
           (goto-char (+ start 6))
           (when (looking-at "[^ \t\n]+")
-            (put-text-property (point) (match-end 0) 'face 'codex-app-server-command-face)))
+            (put-text-property (point) (match-end 0) 'face 'codex-app-server-executable-face)
+            (add-face-text-property (match-end 0) (codex--app-server-output-point)
+                                    'codex-app-server-argument-face t)))
         (when (integerp exit)
           (put-text-property start (codex--app-server-output-point)
                              'help-echo (format "Exit code %d" exit)))))
@@ -5003,9 +5056,7 @@ as emphasis, or standalone minus signs as heading underlines."
         (unless (display-graphic-p)
           (put-text-property
            (point) (line-end-position) 'face
-           (if (= (length (match-string 1)) 1)
-               '(bold underline codex-app-server-accent-face)
-             'codex-app-server-heading-face)))
+           (codex--app-server-heading-style (length (match-string 1)))))
         (setq indents nil))
        ((and (save-excursion (search-forward "|" (line-end-position) t))
              (codex--app-server-layout-table width))
@@ -5020,7 +5071,10 @@ as emphasis, or standalone minus signs as heading underlines."
                (glyph (if (= (length marker) 1) "•" marker)))
           (while (and indents (<= indent (car indents))) (pop indents))
           (let* ((bullet (concat (make-string (* 4 (length indents)) ?\s)
-                                 (propertize glyph 'face 'codex-app-server-list-face)))
+                                 (propertize glyph 'face
+                                             (if (= (length marker) 1)
+                                                 'codex-app-server-list-face
+                                               '(:foreground "#5f5fff")))))
                  (prefix (1+ (length bullet))))
             (put-text-property (point) end 'codex-display
                                (if (or gap (and sibling (> last-width width)))
@@ -5099,7 +5153,8 @@ following it would cross the edge.  The CLI keeps the word in place."
               (unless (equal label target)
                 (remove-list-of-text-properties suffix end '(invisible))
                 (put-text-property suffix end 'codex-display
-                                   (concat " (" target ")"))))
+                                   (concat " (" (propertize target 'face 'codex-app-server-link-face)
+                                           ")"))))
             (goto-char end)))))))
 
 (defun codex--app-server-layout-table (width)
@@ -5150,7 +5205,13 @@ Return nil without moving if the following line is not a separator."
          (display (push display parts))
          ((not (get-text-property start 'invisible))
           (setq next (next-single-property-change start 'codex-display nil next))
-          (push (buffer-substring-no-properties start next) parts)))
+          (setq next (next-single-property-change start 'face nil next))
+          (let ((part (buffer-substring-no-properties start next))
+                (face (get-text-property start 'face)))
+            (when face
+              (put-text-property 0 (length part) 'face
+                                 (codex--app-server-markdown-face face) part))
+            (push part parts))))
         (setq start next)))
     (string-trim (apply #'concat (nreverse parts)))))
 
@@ -5178,7 +5239,8 @@ Return nil without moving if the following line is not a separator."
               (first t))
           (put-text-property
            (point) (line-end-position) prop
-           (propertize (codex--app-server-table-row (car rows) widths spec) 'face 'bold))
+           (propertize (codex--app-server-table-row (car rows) widths spec)
+                       'face 'codex-app-server-table-header-face))
           (forward-line 1)
           (put-text-property (point) (line-end-position) prop
                              (codex--app-server-table-rule widths ?━))
@@ -5341,7 +5403,7 @@ Each entry of NEEDS is an index and the space that column can use."
                                                     label (max 1 (1- width))) "\n ")
                                       "\n" gap))
                  collect
-                 (concat " " (propertize head 'face 'bold)
+                 (concat " " (propertize head 'face 'codex-app-server-table-header-face)
                          (string-join (codex--app-server-wrap-cell
                                        value (max 1 (- width (length gap))))
                                       (concat "\n" gap))))
@@ -5413,16 +5475,37 @@ alignment and other display properties in the scratch buffer."
                         codex-math codex-tex codex-block wrap-prefix))
           (when-let* ((value (get-text-property pos prop rendered)))
             (when (eq prop 'face)
-              (let ((faces (ensure-list value)))
-                (cond
-                 ((memq 'markdown-bold-face faces)
-                  (setq value '(bold codex-app-server-accent-face)))
-                 ((memq 'markdown-italic-face faces)
-                  (setq value '(italic codex-app-server-accent-face)))
-                 ((memq 'markdown-inline-code-face faces)
-                  (setq value 'codex-app-server-code-face)))))
+              (setq value (codex--app-server-markdown-face value)))
             (put-text-property (+ start pos) (+ start next) prop value)))
         (setq pos next)))))
+
+(defun codex--app-server-heading-style (level)
+  "Return the CLI style for a heading of LEVEL."
+  (pcase level
+    (1 '(bold underline codex-app-server-accent-face))
+    (2 'codex-app-server-heading-face)
+    (3 '(bold italic codex-app-server-model-face))
+    (_ '(italic codex-app-server-model-face))))
+
+(defun codex--app-server-markdown-face (value)
+  "Translate Markdown face VALUE to the native session palette."
+  (let ((faces (ensure-list value)))
+    (cond
+     ((memq 'markdown-inline-code-face faces) 'codex-app-server-code-face)
+     ((seq-intersection faces '(markdown-link-face markdown-url-face
+                                markdown-plain-url-face))
+      'codex-app-server-link-face)
+     ((memq 'markdown-bold-face faces) '(bold codex-app-server-accent-face))
+     ((memq 'markdown-italic-face faces) '(italic codex-app-server-accent-face))
+     ((memq 'markdown-blockquote-face faces) 'codex-app-server-quote-face)
+     ((cl-loop for face in '(markdown-header-face-1 markdown-header-face-2
+                             markdown-header-face-3 markdown-header-face-4
+                             markdown-header-face-5 markdown-header-face-6)
+               for level from 1
+               when (memq face faces)
+               return (append (ensure-list (codex--app-server-heading-style level))
+                              faces)))
+     (t value))))
 
 (defun codex--app-server-fontify-markdown-basic (start end)
   "Apply lightweight Markdown faces to the region between START and END.

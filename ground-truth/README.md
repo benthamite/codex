@@ -27,11 +27,19 @@ through the status and hints, including the cursor before and after typing.
 The follow-up case presses Return and checks the whole two-turn session.
 The math case checks inline expressions, table cells, fractions and a display
 equation that fits at 100 columns and stays literal at 80. Graphical Emacs
-uses the theme's Markdown heading faces and hides the heading markers.
-The terminal comparison expects the CLI's visible hashes.
-It ignores trailing spaces, elapsed time and the clock. A missing expected
-state or a text difference fails the run. It does not compare color, Emacs
-chrome, intermediate animation frames or the results of separate model calls.
+keeps Markdown heading levels and hides their markers. Terminal Emacs
+shows the CLI's visible hashes. The comparison reports two intentional
+differences. Native input stays blank without a prediction. The status
+line stays on one row even when the CLI wraps a long title while typing.
+Other text differences fail the run, apart from trailing spaces and times.
+
+Use `--check-palette` with the same executable paths to capture the CLI's
+light and dark color codes before rendering strips them. Run the
+`codex-test-app-server-cli-palette` and `codex-test-app-server-markdown-palette`
+ERT tests to check the corresponding Emacs faces and their use. The CLI
+varies the title color between sessions. Emacs uses a fixed accent.
+These checks sample colors and text layout. They do not measure graphical
+font metrics, intermediate animation frames or independent model replies.
 
 ## `codex_gt.py` — what the user SEES
 

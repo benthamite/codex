@@ -2311,6 +2311,46 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (codex--app-server-apply-fast-mode nil nil)
       (should (equal codex--app-server-service-tier "default")))))
 
+(ert-deftest codex-test-app-server-cli-palette ()
+  "Check light and dark xterm colors captured from CLI 0.179.0."
+  (pcase-dolist (`(,face ,light ,dark)
+                 '((codex-app-server-model-face 130 223)
+                   (codex-app-server-directory-face 28 151)
+                   (codex-app-server-command-face 26 75)
+                   (codex-app-server-accent-face 124 211)
+                   (codex-app-server-heading-face 160 216)
+                   (codex-app-server-link-face 27 111)
+                   (codex-app-server-list-face 23 116)
+                   (codex-app-server-code-face 28 150)
+                   (codex-app-server-table-header-face 172 223)
+                   (codex-app-server-quote-face 126 225)))
+    (pcase-dolist (`(,background . ,index) `((light . ,light) (dark . ,dark)))
+      (let* ((spec (assoc `((class color) (background ,background))
+                          (get face 'face-defface-spec)))
+             (cube [0 95 135 175 215 255])
+             (n (- index 16)))
+        (should (equal (plist-get (cdr spec) :foreground)
+                       (format "#%02x%02x%02x" (aref cube (/ n 36))
+                               (aref cube (% (/ n 6) 6)) (aref cube (% n 6)))))))))
+
+(ert-deftest codex-test-app-server-markdown-palette ()
+  "Graphical replies apply CLI colors to the visible text."
+  (skip-unless (require 'markdown-mode nil t))
+  (with-temp-buffer
+    (insert "## Heading\n\n### Minor\n\n**Bold** [Site](https://example.org) `code`\n\n> Quote\n")
+    (cl-letf (((symbol-function 'codex--app-server-display-width) (lambda () 100))
+              ((symbol-function 'display-graphic-p) (lambda (&optional _frame) t)))
+      (codex--app-server-fontify-markdown (point-min) (point-max)))
+    (goto-char (point-min))
+    (dolist (entry '(("Heading" . codex-app-server-heading-face)
+                     ("Minor" . codex-app-server-model-face)
+                     ("Bold" . codex-app-server-accent-face)
+                     ("Site" . codex-app-server-link-face)
+                     ("code" . codex-app-server-code-face)
+                     ("Quote" . codex-app-server-quote-face)))
+      (search-forward (car entry))
+      (should (memq (cdr entry) (ensure-list (get-text-property (1- (point)) 'face)))))))
+
 (ert-deftest codex-test-app-server-styles-session-elements ()
   "Style distinct UI elements while leaving the draft editable and unstyled."
   (with-temp-buffer
@@ -2325,21 +2365,42 @@ assertion in `eat--t-cur-left' on the following cursor move."
                      ("OpenAI Codex" . bold)
                      ("Submitted" . codex-app-server-user-face)
                      ("Ran" . bold)
-                     ("echo" . codex-app-server-command-face)))
+                     ("echo" . codex-app-server-executable-face)))
       (search-forward (car entry))
       (should (memq (cdr entry) (ensure-list (get-text-property (1- (point)) 'face)))))
     (let ((footer (overlay-get codex--app-server-footer 'after-string)))
       (should (text-property-any 0 (length footer) 'face 'codex-app-server-model-face footer))
       (should (text-property-any 0 (length footer) 'face 'codex-app-server-directory-face footer)))))
 
-(ert-deftest codex-test-app-server-status-uses-hint-row-for-drafts ()
-  "Truncate at idle and split at a directory boundary when typing."
-  (let ((label "  Model · /project/results") (codex--app-server-footer-empty t))
-    (should (equal (codex--app-server-fit-status label 21)
-                   "  Model · /project/r…"))
-    (setq codex--app-server-footer-empty nil)
-    (should (equal (codex--app-server-fit-status label 21)
-                   "  Model · /project/\n  results"))))
+(ert-deftest codex-test-app-server-wide-footer-ellipsis ()
+  "A two-cell ellipsis must not wrap even if Emacs counts one column."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _frame) t))
+                ((symbol-function 'window-body-width) (lambda (&rest _) 10))
+                ((symbol-function 'string-pixel-width)
+                 (lambda (text) (+ (length text) (if (string-suffix-p "…" text) 1 0)))))
+        (should (equal (codex--app-server-fit-status "12345678901" 10) "12345678…"))))))
+
+(ert-deftest codex-test-app-server-status-stays-on-one-row ()
+  "A draft must not expand a long title into the shortcut row."
+  (with-temp-buffer
+    (let ((codex--app-server-thread-title (concat "⛔ Warning " (make-string 150 ?x)))
+          (codex--app-server-header-metadata '((cwd . "/project"))))
+      (cl-letf (((symbol-function 'codex--app-server-display-width) (lambda () 65)))
+        (codex--app-server-setup-input-region)
+        (dolist (draft '("" "typing"))
+          (insert draft)
+          (codex--app-server-refresh-footer)
+          (let* ((footer (overlay-get codex--app-server-footer 'after-string))
+                 (rows (split-string footer "\n"))
+                 (line (nth 2 rows)))
+            (should (= (length rows) (if (string-empty-p draft) 4 3)))
+            (should (<= (string-width line) 65))
+            (should (string-suffix-p "…" line))
+            (should (eq (get-text-property (string-search "Warning" line) 'face line)
+                        'codex-app-server-title-face))))))))
 
 (ert-deftest codex-test-app-server-bounds-title-before-wrapping ()
   "The preview limit applies to full resumed and renamed titles in both states."
@@ -2353,13 +2414,14 @@ assertion in `eat--t-cur-left' on the following cursor move."
                                      (codex--app-server-composer-status-line)))))
         (should (= (length codex--app-server-thread-title) 154))
         (should (equal (codex--app-server-fit-status "  Model · ~/project · Title" 19)
-                       "  Model · ~/project\n  · Title"))))))
+                       "  Model · ~/projec…"))))))
 
 (ert-deftest codex-test-app-server-native-shortcuts-and-title ()
   "The title and hints track completed turns, the draft and shortcut state."
   (with-temp-buffer
     (codex-app-server-mode)
     (codex--term-setup-keymap 'app-server)
+    (setq-local default-directory "/tmp/")
     (codex--app-server-record-input "Compare the output")
     (codex--app-server-setup-input-region)
     (codex--app-server-turn-completed
