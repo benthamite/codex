@@ -1345,23 +1345,24 @@ those markers once so they track subsequent output above the prompt."
     (codex--app-server-refresh-footer)))
 
 (defun codex--app-server-resize-footer (window)
-  "Reflow Markdown and redraw the composer when WINDOW changes width."
+  "Refit the composer when WINDOW changes buffers or size."
   (with-current-buffer (window-buffer window)
-    (when (and (codex--app-server-input-active-p)
-               (not (equal codex--app-server-footer-width
-                           (codex--app-server-display-width))))
-      (let ((inhibit-read-only t))
-        (save-excursion
-          (goto-char codex--app-server-input-marker)
-          (forward-line -1)
-          (when (looking-at "─+$")
-            (with-silent-modifications
-              (put-text-property (point) (line-end-position)
-                                 'display (codex--app-server-composer-rule))))))
-      (let ((width (- (codex--app-server-display-width) 2)))
-        (codex--app-server-resize-math width)
-        (codex--tex-render-region (point-min) (codex--app-server-output-point) t)
-        (codex--app-server-resize-blocks width))
+    (when (codex--app-server-input-active-p)
+      (unless (equal codex--app-server-footer-width (codex--app-server-display-width))
+        (let ((inhibit-read-only t))
+          (save-excursion
+            (goto-char codex--app-server-input-marker)
+            (forward-line -1)
+            (when (looking-at "─+$")
+              (with-silent-modifications
+                (put-text-property (point) (line-end-position)
+                                   'display (codex--app-server-composer-rule))))))
+        (let ((width (- (codex--app-server-display-width) 2)))
+          (codex--app-server-resize-math width)
+          (codex--tex-render-region (point-min) (codex--app-server-output-point) t)
+          (codex--app-server-resize-blocks width)))
+      ;; Redisplay also calls us when a window switches buffers.  Hidden
+      ;; buffers have only a column estimate, even at the same width.
       (codex--app-server-refresh-footer))))
 
 (defun codex--app-server-refresh-footer ()
@@ -1395,7 +1396,9 @@ those markers once so they track subsequent output above the prompt."
          ;; Truncate before laying out either footer row.  A resumed thread
          ;; can supply the entire first message as its preview.
          (title (truncate-string-to-width
-                 (string-join (split-string (or codex--app-server-thread-title "")) " ")
+                 (string-join
+                  (split-string (substring-no-properties (or codex--app-server-thread-title "")))
+                  " ")
                  60 nil nil "…"))
          (settings (concat model
                            (when effort (concat " " effort))

@@ -2372,6 +2372,28 @@ assertion in `eat--t-cur-left' on the following cursor move."
       (should (text-property-any 0 (length footer) 'face 'codex-app-server-model-face footer))
       (should (text-property-any 0 (length footer) 'face 'codex-app-server-directory-face footer)))))
 
+(ert-deftest codex-test-app-server-refit-hidden-footer-on-display ()
+  "Remeasure a hidden composer's title when shown at the same column width."
+  (save-window-excursion
+    (with-temp-buffer
+      (setq-local default-directory "/tmp/"
+                  codex--app-server-thread-title
+                  (propertize (make-string 90 ?x) 'wrap-prefix "    " 'line-prefix "*"))
+      (cl-letf (((symbol-function 'codex--app-server-display-width) (lambda () 80)))
+        (codex--app-server-setup-input-region)
+        (should-not (get-buffer-window (current-buffer) t))
+        (switch-to-buffer (current-buffer))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _frame) t))
+                  ((symbol-function 'window-body-width) (lambda (&rest _) 80))
+                  ((symbol-function 'string-pixel-width) (lambda (s) (1+ (length s)))))
+          (codex--app-server-resize-footer (selected-window))
+          (let* ((footer (overlay-get codex--app-server-footer 'after-string))
+                 (line (nth 2 (split-string footer "\n"))))
+            (should (= (length line) 79))
+            (should-not (text-property-not-all 0 (length line) 'wrap-prefix nil line))
+            (should-not (text-property-not-all 0 (length line) 'line-prefix nil line))
+            (should (string-search "for shortcuts" footer))))))))
+
 (ert-deftest codex-test-app-server-wide-footer-ellipsis ()
   "A two-cell ellipsis must not wrap even if Emacs counts one column."
   (save-window-excursion
