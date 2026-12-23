@@ -2117,6 +2117,15 @@ assertion in `eat--t-cur-left' on the following cursor move."
             (should (equal codex-reasoning-effort "low"))))
       (delete-file file))))
 
+;; The server's configured tier applies unless the session names one.
+(ert-deftest codex-test-app-server-thread-starts-with-its-fast-mode ()
+  (with-temp-buffer
+    (should-not (assq 'serviceTier (codex--app-server-thread-settings-params)))
+    (setq codex-app-server-fast-mode 'on)
+    (should (equal "fast" (alist-get 'serviceTier (codex--app-server-thread-settings-params))))
+    (setq codex-app-server-fast-mode 'off)
+    (should (equal "default" (alist-get 'serviceTier (codex--app-server-thread-settings-params))))))
+
 (ert-deftest codex-test-app-server-config-string-reads-literal-string ()
   "Read a valid top-level TOML literal string from config.toml."
   (let ((file (make-temp-file "codex-config" nil ".toml")))

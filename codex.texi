@@ -276,6 +276,9 @@ The user option @code{codex-profile} names a configuration profile.  The default
 
 The user option @code{codex-reasoning-effort} overrides the reasoning effort level.  The default is @code{nil}.  When set to a string value@comma{} it is passed via @code{-c} as the @code{model_reasoning_effort} configuration value.
 
+@vindex codex-app-server-fast-mode
+The buffer-local variable @code{codex-app-server-fast-mode} gives one @samp{app-server} session the fast mode it starts with: @samp{on}@comma{} @samp{off}@comma{} or @code{nil}@comma{} the default@comma{} for what the configuration says.  Lisp code sets it in the new session's buffer before its thread starts.  @code{/fast} still changes it later.
+
 @node Hooks integration
 @section Hooks integration
 

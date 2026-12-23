@@ -187,6 +187,9 @@ The user option ~codex-profile~ names a configuration profile.  The default is ~
 
 The user option ~codex-reasoning-effort~ overrides the reasoning effort level.  The default is ~nil~.  When set to a string value, it is passed via ~-c~ as the ~model_reasoning_effort~ configuration value.
 
+#+vindex: codex-app-server-fast-mode
+The buffer-local variable ~codex-app-server-fast-mode~ gives one =app-server= session the fast mode it starts with: =on=, =off=, or ~nil~, the default, for what the configuration says.  Lisp code sets it in the new session's buffer before its thread starts.  ~/fast~ still changes it later.
+
 ** Hooks integration
 :PROPERTIES:
 :CUSTOM_ID: h:hooks-integration

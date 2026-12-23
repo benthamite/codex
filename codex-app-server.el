@@ -492,6 +492,11 @@ keys; see `codex--app-server-take-submission'.")
 (defvar-local codex--app-server-last-agent-message nil
   "Text of the most recent completed assistant message.")
 
+(defvar-local codex-app-server-fast-mode nil
+  "Fast mode this session's thread starts with: `on', `off' or nil.
+With nil it is left to the server's configuration.  Set it in the
+session's buffer before the thread starts; `/fast' changes it later.")
+
 (defvar-local codex--app-server-service-tier nil
   "Confirmed thread tier, 'default' for standard speed, or nil if unknown.")
 
@@ -6750,7 +6755,10 @@ for a resumed or forked one."
     (model . ,codex-model)
     (approvalPolicy . ,(codex--app-server-approval-policy))
     (sandbox . ,(codex--app-server-sandbox-mode))
-    (config . ,(codex--app-server-config))))
+    (config . ,(codex--app-server-config))
+    ,@(pcase codex-app-server-fast-mode
+        ('on '((serviceTier . "fast")))
+        ('off '((serviceTier . "default"))))))
 
 (defun codex--app-server-approval-policy ()
   "Return the app-server approval policy for the current settings."
