@@ -4942,6 +4942,17 @@ The value is a cons of the method and its params."
     (should (equal (buffer-substring-no-properties (point-min) (point-max))
                    "• alpha beta `gamma`"))))
 
+(defun codex-test--click-link (position)
+  "Click POSITION from elsewhere in the buffer."
+  (save-window-excursion
+    (set-window-buffer (selected-window) (current-buffer))
+    (goto-char (point-max))
+    (let* ((last-command-event
+            (list 'mouse-2 (list (selected-window) position '(0 . 0) 0)))
+           (map (get-char-property position 'keymap)))
+      (should (mouse-on-link-p position))
+      (call-interactively (lookup-key map [mouse-2])))))
+
 (ert-deftest codex-test-app-server-transcript-history-renders-file-link-targets ()
   "Transcript replay renders CLI-style file links that remain clickable."
   (skip-unless (require 'markdown-mode nil t))
@@ -4955,14 +4966,10 @@ The value is a cons of the method and its params."
     (goto-char (point-min))
     (search-forward "meetings/maria/2026-06-11.gdoc")
     (let* ((position (1- (point)))
-           (map (get-text-property position 'keymap))
-           (command (and map (lookup-key map [mouse-2])))
            opened-file)
-      (should (eq command #'markdown-follow-thing-at-point))
-      (goto-char position)
       (cl-letf (((symbol-function 'find-file)
                  (lambda (file &rest _args) (setq opened-file file))))
-        (call-interactively command))
+        (codex-test--click-link position))
       (should (equal opened-file
                      "/Users/pablostafforini/My Drive/Epoch/meetings/maria/2026-06-11.gdoc")))))
 
@@ -6080,14 +6087,15 @@ pluses belong to the file and are not unified-diff markers."
     (goto-char (point-min))
     (search-forward "Example")
     (let* ((position (1- (point)))
-           (map (get-text-property position 'keymap))
-           (command (and map (lookup-key map [mouse-2])))
            opened-url)
-      (should (eq command #'markdown-follow-thing-at-point))
-      (goto-char position)
       (cl-letf (((symbol-function 'browse-url)
                  (lambda (url &rest _args) (setq opened-url url))))
-        (call-interactively command))
+        (codex-test--click-link position)
+        (should (equal opened-url "https://example.com/"))
+        (setq opened-url nil)
+        (let ((suffix (1+ position)))
+          (should (get-text-property suffix 'display))
+          (codex-test--click-link suffix)))
       (should (equal opened-url "https://example.com/")))))
 
 (ert-deftest codex-test-app-server-link-keys ()

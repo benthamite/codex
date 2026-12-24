@@ -4885,12 +4885,20 @@ Uses `gfm-mode' when available, falling back to a built-in highlighter."
 (defvar markdown-mode-mouse-map)
 
 (defun codex--app-server-link-map ()
-  "Extend Markdown’s mouse bindings with both forms of Return in Codex."
+  "Handle clicks and both forms of Return on rendered Codex links."
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map markdown-mode-mouse-map)
+    (when markdown-mode-mouse-map
+      (define-key map [mouse-2] #'codex--app-server-click-link))
     (define-key map (kbd "RET") #'markdown-follow-thing-at-point)
     (define-key map [return] #'markdown-follow-thing-at-point)
     map))
+
+(defun codex--app-server-click-link (event)
+  "Follow the Markdown link under mouse EVENT."
+  (interactive (list last-command-event))
+  (posn-set-point (event-start event))
+  (markdown-follow-thing-at-point current-prefix-arg))
 
 (defun codex--app-server-markdown-rendered-string (text)
   "Return TEXT fontified through `gfm-mode' with markup hidden.
@@ -5160,9 +5168,17 @@ following it would cross the edge.  The CLI keeps the word in place."
               (put-text-property (1+ start) end 'keymap markdown-mode-mouse-map)
               (unless (equal label target)
                 (remove-list-of-text-properties suffix end '(invisible))
-                (put-text-property suffix end 'codex-display
-                                   (concat " (" (propertize target 'face 'codex-app-server-link-face)
-                                           ")"))))
+                ;; Emacs hit-tests the replacement at the closing bracket.
+                (let ((display (concat " (" (propertize target 'face 'codex-app-server-link-face)
+                                       ")")))
+                  (add-text-properties suffix end
+                                       (list 'mouse-face 'markdown-highlight-face
+                                             'help-echo url 'codex-display display))
+                  (add-text-properties 0 (length display)
+                                       (list 'keymap markdown-mode-mouse-map
+                                             'mouse-face 'markdown-highlight-face
+                                             'help-echo url)
+                                       display))))
             (goto-char end)))))))
 
 (defun codex--app-server-layout-table (width)
