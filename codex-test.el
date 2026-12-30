@@ -6031,6 +6031,19 @@ pluses belong to the file and are not unified-diff markers."
               (point-min) (codex--app-server-output-point))
              "• You would invoke something like:\n\n```"))))
 
+(ert-deftest codex-test-app-server-markdown-invisibility ()
+  "Repeated rendering registers markup once and preserves other rules."
+  (dolist (spec '(t nil (other t)))
+    (with-temp-buffer
+      (setq-local buffer-invisibility-spec spec)
+      (insert "text")
+      (cl-letf (((symbol-function 'codex--app-server-markdown-rendered-string)
+                 #'identity))
+        (dotimes (_ 3)
+          (codex--app-server-render-markdown-region (point-min) (point-max))))
+      (should (equal buffer-invisibility-spec
+                     (cons 'markdown-markup (if (eq spec t) '(t) spec)))))))
+
 (ert-deftest codex-test-app-server-renders-markdown-hides-markup ()
   "Markdown rendering matches the CLI: inline markup hidden, block visible."
   (skip-unless (require 'markdown-mode nil t))
