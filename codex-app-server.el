@@ -66,6 +66,8 @@
 (declare-function codex-select-buffer "codex")
 (declare-function completion-preview--show "completion-preview")
 (declare-function completion-preview-mode "completion-preview" (&optional arg))
+(declare-function completion-preview-active-mode "completion-preview"
+                  (&optional arg))
 (defvar completion-preview-minimum-symbol-length)
 (defvar completion-preview-commands)
 
@@ -498,7 +500,7 @@ With nil it is left to the server's configuration.  Set it in the
 session's buffer before the thread starts; `/fast' changes it later.")
 
 (defvar-local codex--app-server-service-tier nil
-  "Confirmed thread tier, 'default' for standard speed, or nil if unknown.")
+  "Confirmed thread tier, `default' for standard speed, or nil if unknown.")
 
 (defvar-local codex--app-server-current-model-id nil
   "Model id currently selected for this app-server thread.")
