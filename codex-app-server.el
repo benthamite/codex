@@ -4874,7 +4874,10 @@ Uses `gfm-mode' when available, falling back to a built-in highlighter."
   (let ((inhibit-read-only t)
         (rendered (codex--app-server-markdown-rendered-string
                    (buffer-substring-no-properties start end))))
-    (add-to-invisibility-spec 'markdown-markup)
+    ;; Streaming can render the same region many times.
+    (unless (and (listp buffer-invisibility-spec)
+                 (memq 'markdown-markup buffer-invisibility-spec))
+      (add-to-invisibility-spec 'markdown-markup))
     ;; The last streaming pass may have ended inside a block or link.
     (with-silent-modifications
       (remove-list-of-text-properties
